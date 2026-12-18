@@ -36,9 +36,10 @@ def parse(value):
     if not value:
         return None
     try:
-        return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        stamp = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.timezone.utc)
 
 
 def notice_brief(row):
@@ -55,7 +56,7 @@ def notice_brief(row):
 
 def main():
     parser = argparse.ArgumentParser(description="查询航警历史档案")
-    parser.add_argument("--launch", help="任务名称或 LL2 id（支持模糊匹配）")
+    parser.add_argument("--launch", help="任务名称或 LL2 id（支持模糊匹配，中文箭名可识别）")
     parser.add_argument("--date", help="日期 YYYY-MM-DD（UTC），列出当天有效的航警")
     parser.add_argument("--notam", help="航警编号，如 B6683/26")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON（含多边形顶点）")
@@ -65,10 +66,19 @@ def main():
     index = {row.get("notice_id"): row for row in notices}
 
     if args.launch:
+        # 档案里的任务名来自 LL2（英文），这里把常用中文箭名映射过去
+        aliases = {
+            "长征": "long march", "快舟": "kuaizhou", "谷神星": "ceres", "双曲线": "hyperbola",
+            "引力": "gravity", "朱雀": "zhuque", "天龙": "tianlong", "力箭": "lijian",
+            "星舰": "starship", "猎鹰": "falcon", "阿丽亚娜": "ariane", "联盟": "soyuz",
+            "电子号": "electron", "安加拉": "angara", "质子": "proton", "织女星": "vega",
+            "米诺陶": "minotaur", "萤火虫": "firefly", "新格伦": "new glenn",
+        }
         needle = args.launch.lower()
+        terms = [needle] + [eng for cn, eng in aliases.items() if cn in needle]
         hits = [
             row for row in load(LAUNCH_ARCHIVE)
-            if needle in str(row.get("id", "")).lower() or needle in str(row.get("name", "")).lower()
+            if any(t in str(row.get("id", "")).lower() or t in str(row.get("name", "")).lower() for t in terms)
         ]
         result = [
             {
