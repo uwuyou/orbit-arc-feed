@@ -3,12 +3,10 @@
  * 选中任务后从详情卡进入 发射仿真 / 凌日凌月 / 载人返回 三个独立板块。 */
 import {
   loadMissions,
-  localParts,
-  timeZoneLabel,
   missionQuery,
   FALLBACK_MISSIONS,
 } from "./missions.js?v=11";
-import { loadRocketFeed, orbitInclination } from "./notam.js?v=9";
+import { loadRocketFeed, orbitInclination } from "./notam.js?v=10";
 import { createImageryProvider } from "./terrain.js?v=14";
 
 /* 全球主要发射场（静态目录，保证离线也能浏览；任务按最近场地聚合） */
@@ -44,6 +42,7 @@ function kmBetween(a, b) {
 const state = {
   scope: "upcoming",
   filter: "all",
+  tzMode: "site",
   items: [],
   sites: [],
   siteKey: null,
@@ -71,6 +70,63 @@ const el = {
 let viewer = null;
 let siteEntities = new Map();
 let missionEntities = [];
+
+/* 时间显示：随「当地 / 北京 / UTC」切换，并给出倒计时 */
+function tzOf(m) {
+  if (state.tzMode === "bj") return "Asia/Shanghai";
+  if (state.tzMode === "utc") return "UTC";
+  return m.tz || "UTC";
+}
+
+function clockParts(m) {
+  const ms = Date.parse(m.net || "");
+  if (!Number.isFinite(ms)) return { dateLabel: "--", timeLabel: "--" };
+  try {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("zh-CN", {
+        timeZone: tzOf(m), month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", hour12: false,
+      }).formatToParts(new Date(ms))
+        .filter((p) => p.type !== "literal")
+        .map((p) => [p.type, p.value]),
+    );
+    return { dateLabel: `${parts.month}/${parts.day}`, timeLabel: `${parts.hour}:${parts.minute}` };
+  } catch {
+    return { dateLabel: "--", timeLabel: "--" };
+  }
+}
+
+function countdownLabel(ms) {
+  if (!Number.isFinite(ms)) return "";
+  const left = ms - Date.now();
+  if (left <= 0) return "已起飞";
+  const days = Math.floor(left / 86400000);
+  const hours = Math.floor((left % 86400000) / 3600000);
+  const mins = Math.floor((left % 3600000) / 60000);
+  if (days > 0) return `T-${days}天${hours}时`;
+  if (hours > 0) return `T-${hours}时${mins}分`;
+  return `T-${mins}分`;
+}
+
+/* 发射窗口：由关联航警的有效时段反推（UTC） */
+function windowLabel(notices) {
+  const starts = [];
+  const ends = [];
+  for (const n of notices) {
+    const s = Date.parse(n.start || "");
+    const e = Date.parse(n.end || "");
+    if (Number.isFinite(s)) starts.push(s);
+    if (Number.isFinite(e)) ends.push(e);
+  }
+  if (!starts.length) return "";
+  const fmt = (ms) => new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "UTC", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hour12: false,
+  }).format(new Date(ms));
+  const from = fmt(Math.min(...starts));
+  const to = ends.length ? fmt(Math.max(...ends)) : "—";
+  return `${from}–${to}Z`;
+}
 
 function boot() {
   const probe = document.createElement("canvas");
@@ -162,6 +218,12 @@ function boot() {
       drawFeedNotices();
     })
     .catch(() => {});
+  scheduleFeedRefresh();
+  // 倒计时每分钟刷一次（只重算文字，不动相机）
+  setInterval(() => {
+    renderMissions();
+    if (state.selected) selectMission(state.selected, { fly: false });
+  }, 60000);
 
   const started = performance.now();
   const wait = setInterval(() => {
@@ -840,6 +902,28 @@ function noticeExtentKm(n) {
   return Number(n.radius_nm) * 1.852;
 }
 
+/* 数据由 GitHub 每小时刷新：页面常驻时每 10 分钟静默重取，
+ * 重新计算配色、方向线与列表徽标；切回标签页时也立即同步一次 */
+const FEED_REFRESH_MS = 10 * 60 * 1000;
+function scheduleFeedRefresh() {
+  const run = async () => {
+    try {
+      const feed = await loadRocketFeed(15000, true);
+      if (!feed?.notices?.length) return;
+      state.feed = feed;
+      drawFeedNotices();
+      renderMissions();
+      drawSiteMarkers();
+      drawMissionMarkers();
+      if (state.selected) selectMission(state.selected, { fly: false });
+    } catch {}
+  };
+  setInterval(run, FEED_REFRESH_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") run();
+  });
+}
+
 function drawFeedNotices() {
   if (!viewer) return;
   for (const entity of feedEntities) viewer.entities.remove(entity);
@@ -972,7 +1056,8 @@ function renderMissions() {
     return;
   }
   for (const m of items) {
-    const lp = localParts(m);
+    const lp = clockParts(m);
+    const tzTag = state.tzMode === "bj" ? "北京" : state.tzMode === "utc" ? "UTC" : "当地";
     const li = document.createElement("li");
     li.className = "mission-item" + (m.id === state.selected?.id ? " active" : "");
     li.title = m.name;
@@ -994,7 +1079,7 @@ function renderMissions() {
       <div class="mi-top"><span class="mi-name">${m.nameCn || m.name}</span>${badges}</div>
       <div class="mi-meta">${m.rocketCn || "—"} · ${m.siteCn || m.site || "—"}</div>
       <div class="mi-foot">
-        <span>当地 ${lp.dateLabel} ${lp.timeLabel}</span>
+        <span>${tzTag} ${lp.dateLabel} ${lp.timeLabel} · ${countdownLabel(Date.parse(m.net || ""))}</span>
         <span class="mi-orbit">${notamCell} · ${m.crewedReturn ? "返回" : m.orbitCn || ""}</span>
       </div>`;
     li.addEventListener("click", () => selectMission(m));
@@ -1017,8 +1102,8 @@ function returnHref(m) {
 
 function selectMission(m, opts = {}) {
   state.selected = m;
-  const lp = localParts(m);
-  const bj = localParts({ ...m, tz: "Asia/Shanghai" });
+  const lp = clockParts(m);
+  const tzTag = state.tzMode === "bj" ? "北京" : state.tzMode === "utc" ? "UTC" : (m.tzLabel || m.tz || "UTC");
   const site = siteOf(m);
   const isReturn = !!m.crewedReturn;
 
@@ -1027,8 +1112,8 @@ function selectMission(m, opts = {}) {
     : "MISSION · LAUNCH LIBRARY 2";
   document.getElementById("mdName").textContent = m.nameCn || m.name;
   document.getElementById("mdMeta").innerHTML = isReturn
-    ? `着陆场 · ${m.siteCn || m.site || "—"}<i>·</i>${timeZoneLabel(m.tz)} ${lp.dateLabel} ${lp.timeLabel}<i>·</i>北京 ${bj.dateLabel} ${bj.timeLabel}`
-    : `${m.rocketCn || "运载火箭"}<i>·</i>${m.padCn || m.siteCn || "—"}<i>·</i>${timeZoneLabel(m.tz)} ${lp.dateLabel} ${lp.timeLabel}`;
+    ? `着陆场 · ${m.siteCn || m.site || "—"}<i>·</i>${tzTag} ${lp.dateLabel} ${lp.timeLabel}<i>·</i>${countdownLabel(Date.parse(m.net || ""))}`
+    : `${m.rocketCn || "运载火箭"}<i>·</i>${m.padCn || m.siteCn || "—"}<i>·</i>${tzTag} ${lp.dateLabel} ${lp.timeLabel}<i>·</i>${countdownLabel(Date.parse(m.net || ""))}`;
 
   const badges = [];
   if (m.faa) badges.push('<span class="mi-badge">FAA</span>');
@@ -1081,7 +1166,9 @@ function selectMission(m, opts = {}) {
       const d = noticeDistanceKm(primary, [Number(m.lon), Number(m.lat)]);
       const distTxt = Number.isFinite(d) ? `${Math.round(d)} km` : "—";
       const more = notices.length > 1 ? ` · 另 ${notices.length - 1} 条同向航警` : "";
-      mdNotam.innerHTML = `<b>已关联航警（主方向）</b><span>${pId} · 距发射场 ${distTxt}${more}</span>`;
+      const win = windowLabel(notices);
+      mdNotam.innerHTML = `<b>已关联航警（主方向）</b><span>${pId} · 距发射场 ${distTxt}${more}`
+        + `${win ? `<i>·</i>通告窗口 ${win}` : ""}</span>`;
       mdNotam.hidden = false;
     } else {
       mdNotam.hidden = isReturn;
@@ -1130,6 +1217,13 @@ el.filters.addEventListener("click", (e) => {
     document.body.classList.remove("has-detail");
     drawMissionDirection(null, []);
     loadScope(false);
+    return;
+  }
+  if (btn.dataset.tz) {
+    state.tzMode = btn.dataset.tz;
+    [...el.filters.querySelectorAll("button[data-tz]")].forEach((b) => b.classList.toggle("active", b === btn));
+    renderMissions();
+    if (state.selected) selectMission(state.selected, { fly: false });
     return;
   }
   if (!btn.dataset.filter) return;

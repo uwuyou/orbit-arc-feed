@@ -965,6 +965,87 @@ def match_notices(launches, notices):
     return launches, notices
 
 
+ARCHIVE = ROOT / "data" / "notam_archive.json"
+LAUNCH_ARCHIVE = ROOT / "data" / "launch_archive.json"
+ARCHIVE_KEEP_DAYS = 180
+LAUNCH_KEEP_DAYS = 400
+
+
+def load_archive(path, key):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {row[key]: row for row in data.get("items", []) if row.get(key)}
+
+
+def write_json_atomic(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(prefix=path.stem, suffix=".json", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def write_archives(payload):
+    """把每小时快照并入历史档案。
+
+    data/notam_archive.json  按航警编号累积（保留 180 天），用于回看某天有哪些航警
+    data/launch_archive.json 按 LL2 任务 id 累积（保留 400 天）并记录 notice_ids，
+                              历史发射可以直接查到当时挂的航警
+    """
+    now = dt.datetime.now(UTC)
+    stamp = payload.get("generated_at")
+    notices = load_archive(ARCHIVE, "notice_id")
+    for notice in payload.get("notices") or []:
+        notice_id = notice.get("notice_id") or notice.get("id")
+        if not notice_id:
+            continue
+        row = notices.get(notice_id) or {"notice_id": notice_id, "first_seen": stamp}
+        for key in ("kind", "source", "country", "fir", "start", "end",
+                    "lat", "lon", "radius_nm", "qcode", "rings", "raw"):
+            row[key] = notice.get(key)
+        row["last_seen"] = stamp
+        notices[notice_id] = row
+    notice_cutoff = now - dt.timedelta(days=ARCHIVE_KEEP_DAYS)
+    kept_notices = [
+        row for row in notices.values()
+        if (parse_iso(row.get("end")) or parse_iso(row.get("last_seen")) or now) >= notice_cutoff
+    ]
+    kept_notices.sort(key=lambda row: str(row.get("start") or ""), reverse=True)
+
+    launches = load_archive(LAUNCH_ARCHIVE, "id")
+    by_launch = {}
+    for notice in payload.get("notices") or []:
+        for launch_id in notice.get("matched_launch_ids") or []:
+            by_launch.setdefault(str(launch_id), set()).add(notice.get("notice_id"))
+    for launch in payload.get("launches") or []:
+        launch_id = launch.get("id")
+        if not launch_id:
+            continue
+        row = launches.get(str(launch_id)) or {"id": launch_id}
+        for key in ("name", "net", "window_start", "window_end", "rocket", "orbit",
+                    "pad", "place", "lat", "lon"):
+            row[key] = launch.get(key)
+        row["notice_ids"] = sorted(by_launch.get(str(launch_id), set()))
+        row["last_seen"] = stamp
+        launches[str(launch_id)] = row
+    launch_cutoff = now - dt.timedelta(days=LAUNCH_KEEP_DAYS)
+    recent_seen = now - dt.timedelta(days=30)
+    kept_launches = [
+        row for row in launches.values()
+        if (parse_iso(row.get("net")) or now) >= launch_cutoff or (parse_iso(row.get("last_seen")) or now) >= recent_seen
+    ]
+    kept_launches.sort(key=lambda row: str(row.get("net") or ""), reverse=True)
+
+    for path, items in ((ARCHIVE, kept_notices), (LAUNCH_ARCHIVE, kept_launches)):
+        write_json_atomic(path, {"schema": 1, "updated_at": stamp, "count": len(items), "items": items})
+
+
 def run(output: Path, workers: int):
     collected_at = now_iso()
     previous = {}
@@ -1032,6 +1113,7 @@ def run(output: Path, workers: int):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+    write_archives(payload)
     print(json.dumps({"output": str(output), "launches": len(launches), "notices": len(notices), "status": status}, ensure_ascii=False))
 
 

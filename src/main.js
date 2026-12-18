@@ -9,7 +9,7 @@ import { CameraDirector } from "./camera.js?v=9";
 import { UI } from "./ui.js";
 import { VoiceAnnouncer } from "./voice.js";
 import { MissionBrowser, missionFromParams, localParts, applyMissionToSite, localCity, timeZoneLabel, sunElevationDeg, sunSubpoint } from "./missions.js?v=11";
-import { azimuthForMission, deriveRangeInfo, resolveNotamMatch, loadRocketFeed, matchLaunchFeed } from "./notam.js?v=9";
+import { azimuthForMission, deriveRangeInfo, resolveNotamMatch, loadRocketFeed, matchLaunchFeed } from "./notam.js?v=10";
 import { Observer } from "./observer.js";
 import { createTwilightBand } from "./twilight.js?v=11";
 import { drawTransitBands, createTransitPreview, buildTransitKml, moonEcef } from "./transit.js?v=11";
@@ -315,28 +315,54 @@ function feedCentroid(n) {
   return null;
 }
 
+/* 采集器的环是 [纬度, 经度]，绘制前统一转成 [经度, 纬度] */
+function ringToLonLat(ring) {
+  const out = [];
+  for (const p of ring || []) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const lat = Number(p[0]);
+    const lon = Number(p[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    out.push([lon, lat]);
+  }
+  return out;
+}
+
+/* 射线法判断点是否在环内（航警区尺度小，经纬度平面判定足够） */
+function pointInRing(lon, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > lat) !== (yj > lat)
+      && lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 function drawFeedNotices(viewer, notices) {
   for (const entity of feedEntities) viewer.entities.remove(entity);
   feedEntities = [];
   for (const n of notices) {
     if (n.rings?.length) {
-      for (const ring of n.rings) {
-        if (!Array.isArray(ring) || ring.length < 3) continue;
-        const flat = [];
-        for (const [lon, lat] of ring) flat.push(lon, lat);
-        const positions = Cesium.Cartesian3.fromDegreesArray(flat);
+      for (const raw of n.rings) {
+        const ring = ringToLonLat(raw);
+        if (ring.length < 3) continue;
+        const flat = ring.flatMap(([lon, lat]) => [lon, lat, 120]);
+        const positions = Cesium.Cartesian3.fromDegreesArrayHeights(flat);
+        if (positions.length < 3) continue;
         const closed = positions.concat([positions[0]]);
         feedEntities.push(viewer.entities.add({
           name: n.noticeId,
           polygon: {
             hierarchy: new Cesium.PolygonHierarchy(positions),
             material: Cesium.Color.fromCssColorString("#ff4d4d").withAlpha(0.24),
-            classificationType: Cesium.ClassificationType.TERRAIN,
           },
           polyline: {
             positions: closed,
             width: 2.5,
-            clampToGround: true,
             material: new Cesium.PolylineDashMaterialProperty({
               color: Cesium.Color.fromCssColorString("#ff7a6b").withAlpha(0.95),
               dashLength: 14,
@@ -345,17 +371,17 @@ function drawFeedNotices(viewer, notices) {
         }));
       }
     } else if (Number.isFinite(Number(n.lon)) && Number.isFinite(Number(n.lat)) && n.radiusNm > 0) {
-      const radiusM = n.radiusNm * 1852;
+      const radiusM = Number(n.radiusNm) * 1852;
       feedEntities.push(viewer.entities.add({
         name: n.noticeId,
-        position: Cesium.Cartesian3.fromDegrees(Number(n.lon), Number(n.lat), 0),
+        position: Cesium.Cartesian3.fromDegrees(Number(n.lon), Number(n.lat), 120),
         ellipse: {
           semiMajorAxis: radiusM,
           semiMinorAxis: radiusM,
+          height: 120,
           material: Cesium.Color.fromCssColorString("#ff4d4d").withAlpha(0.24),
           outline: true,
           outlineColor: Cesium.Color.fromCssColorString("#ff7a6b").withAlpha(0.9),
-          classificationType: Cesium.ClassificationType.TERRAIN,
         },
       }));
     }
@@ -381,6 +407,54 @@ function drawFeedNotices(viewer, notices) {
       }));
     }
   }
+}
+
+/* 一级分离点是否落在航警区内：拿弹道采样点做交叉验证，
+ * 绿色=命中通告范围，琥珀=没命中（说明这条航警跟本发次可能无关） */
+let impactEntities = [];
+function drawImpactCheck(viewer, notices, missionObj) {
+  for (const entity of impactEntities) viewer.entities.remove(entity);
+  impactEntities = [];
+  if (!viewer || !notices.length || !missionObj?.sampleAt) return;
+  const sample = missionObj.sampleAt(MISSION.stageSep);
+  if (!sample?.pos) return;
+  const carto = Cesium.Cartographic.fromCartesian(sample.pos);
+  if (!carto) return;
+  const lon = Cesium.Math.toDegrees(carto.longitude);
+  const lat = Cesium.Math.toDegrees(carto.latitude);
+  let hit = null;
+  for (const n of notices) {
+    if (!n.rings?.length) continue;
+    for (const raw of n.rings) {
+      const ring = ringToLonLat(raw);
+      if (ring.length >= 3 && pointInRing(lon, lat, ring)) { hit = n.noticeId; break; }
+    }
+    if (hit) break;
+  }
+  const color = Cesium.Color.fromCssColorString(hit ? "#5fd0a8" : "#ffb25a");
+  impactEntities.push(viewer.entities.add({
+    name: "一级分离点",
+    position: Cesium.Cartesian3.fromDegrees(lon, lat, 400),
+    point: {
+      pixelSize: 7,
+      color,
+      outlineColor: Cesium.Color.fromCssColorString("#04121a"),
+      outlineWidth: 1.4,
+      disableDepthTestDistance: 0,
+    },
+    label: {
+      text: hit ? `一级分离点 · 命中 ${hit}` : "一级分离点 · 未落入航警区",
+      font: "600 11px 'Inter', sans-serif",
+      fillColor: color,
+      outlineColor: Cesium.Color.fromCssColorString("#04121a"),
+      outlineWidth: 3,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      pixelOffset: new Cesium.Cartesian2(0, -14),
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      disableDepthTestDistance: 0,
+      distanceDisplayCondition: new Cesium.DistanceDisplayCondition(0, 12000000),
+    },
+  }));
 }
 
 function applyFeedToPanel() {
@@ -618,7 +692,10 @@ async function boot() {
     if (!feed) return;
     feedGeneratedAt = feed.generated_at || "";
     feedNotices = matchLaunchFeed(feed, launchMission);
-    if (viewer && feedNotices.length) drawFeedNotices(viewer, feedNotices);
+    if (viewer && feedNotices.length) {
+      drawFeedNotices(viewer, feedNotices);
+      drawImpactCheck(viewer, feedNotices, mission);
+    }
     applyFeedToPanel();
     if (feedNotices.length) applyRangeInfo(deriveRangeInfo(launchMission, mission, MISSION.family, null));
   }).catch(() => {});

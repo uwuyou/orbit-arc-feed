@@ -441,21 +441,23 @@ export async function resolveNotamMatch(mission) {
  * 预匹配，原子化写入 data/rocket_feed.json。线上优先读 GitHub Actions 每小时
  * 刷新的那一份，读不到再退回部署包里自带的快照。 */
 const FEED_URLS = [
-  // GitHub Actions 每小时刷新；带上小时戳，避开 raw CDN 的 5 分钟缓存
-  `https://raw.githubusercontent.com/uwuyou/orbit-arc-feed/main/data/rocket_feed.json?h=${Math.floor(Date.now() / 3600000)}`,
+  // GitHub Actions 每小时刷新；5 分钟一档的时间戳，避开 raw CDN 的缓存
+  `https://raw.githubusercontent.com/uwuyou/orbit-arc-feed/main/data/rocket_feed.json?t=${Math.floor(Date.now() / 300000)}`,
   "./data/rocket_feed.json",
 ];
 const FEED_CACHE_KEY = "rocket.feed.v5";
-const FEED_CACHE_TTL = 30 * 60 * 1000;
+const FEED_CACHE_TTL = 10 * 60 * 1000;
 
-export async function loadRocketFeed(timeoutMs = 15000) {
-  try {
-    const cached = sessionStorage.getItem(FEED_CACHE_KEY);
-    if (cached) {
-      const parsed = JSON.parse(cached);
-      if (Date.now() - parsed.at < FEED_CACHE_TTL && parsed.feed?.notices?.length) return parsed.feed;
-    }
-  } catch {}
+export async function loadRocketFeed(timeoutMs = 15000, force = false) {
+  if (!force) {
+    try {
+      const cached = sessionStorage.getItem(FEED_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Date.now() - parsed.at < FEED_CACHE_TTL && parsed.feed?.notices?.length) return parsed.feed;
+      }
+    } catch {}
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
