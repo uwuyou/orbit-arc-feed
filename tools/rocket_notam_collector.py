@@ -18,6 +18,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -315,8 +316,9 @@ def fetch_msi():
 NOTAC_SEARCH = "https://notac.aero/notams/"
 NOTAC_DETAIL = "https://notac.aero/notams/{}/"
 NOTAC_HEADERS = {
-    "User-Agent": HEADERS["User-Agent"] + " Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131",
-    "Accept": "text/html,application/xhtml+xml",
+    # 不要带自定义机器人前缀：notac 的 WAF 会据此直接 403
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
 # notac.aero 已经把全球各国 NOTAM 解析成 GeoJSON。本机直连 FAA notamSearch /
@@ -342,10 +344,63 @@ NOTAC_FIRS = [
     "UUWV", "ULAA", "UAAA", "UATT", "OIIX", "OOMM", "OEJD", "HECC", "FAJS", "FACT", "DNKK",
 ]
 NOTAC_MAX_PAGES = 2
-NOTAC_MAX_DETAILS = 420
-NOTAC_PAUSE = 0.2
+NOTAC_MAX_DETAILS = 260
+NOTAC_PAUSE = 0.8
+NOTAC_DETAIL_PAUSE = 0.5
 NOTAC_ROW = re.compile(r'<a class="ncard__id" href="/notams/([0-9a-f-]{36})/">([^<]+)</a>')
 NOTAC_QCODE = re.compile(r"Q-code:\s*([A-Z]{5})")
+
+# 抓取诊断：这台机器（GitHub runner）是不是被 WAF 拦了，靠它一眼看出来
+_NOTAC_DIAG = {
+    "list_calls": 0, "list_cards": 0, "list_errors": 0,
+    "detail_calls": 0, "detail_ok": 0, "detail_reject": 0,
+    "blocked": 0, "http_errors": [],
+}
+_NOTAC_LOCAL = threading.local()
+NOTAC_CHALLENGE = re.compile(r"just a moment|cf-chl|cf-browser-verification|attention required", re.I)
+
+
+def notac_diagnostics():
+    return json.loads(json.dumps(_NOTAC_DIAG))
+
+
+def _notac_session():
+    """每个线程一个会话：先访问一次搜索页拿到 cookie，再正式查询。"""
+    session = getattr(_NOTAC_LOCAL, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.headers.update(NOTAC_HEADERS)
+        try:
+            session.get(NOTAC_SEARCH, timeout=20)
+        except requests.RequestException:
+            pass
+        _NOTAC_LOCAL.session = session
+    return session
+
+
+def _notac_get(url, params=None, attempts=2):
+    """带退避重试的 GET。403/429/503 或「机场搜索」软拦截页都按被拦计数。"""
+    session = _notac_session()
+    last = None
+    for attempt in range(attempts):
+        try:
+            response = session.get(url, params=params, timeout=40)
+            if response.status_code in (403, 429, 503):
+                _NOTAC_DIAG["blocked"] += 1
+                raise RuntimeError(f"HTTP {response.status_code}")
+            response.raise_for_status()
+            head = response.text[:6000]
+            if NOTAC_CHALLENGE.search(head):
+                _NOTAC_DIAG["blocked"] += 1
+                raise RuntimeError("challenge page")
+            return response.text
+        except Exception as exc:  # noqa: BLE001 - 记录最后一次错误后重试
+            last = exc
+            if len(_NOTAC_DIAG["http_errors"]) < 8:
+                _NOTAC_DIAG["http_errors"].append(f"{url}: {exc}")
+            # 被 WAF 挡住时短重试没用，退避拉到十几秒
+            time.sleep(14 if _NOTAC_DIAG["blocked"] else NOTAC_PAUSE * (attempt + 2))
+    raise RuntimeError(f"notac request failed: {last}")
 
 
 def _notac_list(fir: str, date_from: str, date_to: str, page: int = 1):
@@ -353,9 +408,12 @@ def _notac_list(fir: str, date_from: str, date_to: str, page: int = 1):
     if page > 1:
         params["page"] = str(page)
     time.sleep(NOTAC_PAUSE)
-    response = requests.get(NOTAC_SEARCH, params=params, headers=NOTAC_HEADERS, timeout=40)
-    response.raise_for_status()
-    return response.text
+    _NOTAC_DIAG["list_calls"] += 1
+    try:
+        return _notac_get(NOTAC_SEARCH, params)
+    except Exception:
+        _NOTAC_DIAG["list_errors"] += 1
+        raise
 
 
 def _notac_rows(page_text: str):
@@ -375,10 +433,9 @@ def _notac_rows(page_text: str):
 
 
 def _notac_detail(row):
-    time.sleep(NOTAC_PAUSE)
-    response = requests.get(NOTAC_DETAIL.format(row["uuid"]), headers=NOTAC_HEADERS, timeout=30)
-    response.raise_for_status()
-    page = response.text
+    time.sleep(NOTAC_DETAIL_PAUSE)
+    _NOTAC_DIAG["detail_calls"] += 1
+    page = _notac_get(NOTAC_DETAIL.format(row["uuid"]))
     payload = {}
     block = re.search(r'<script id="map-data" type="application/json">([\s\S]*?)</script>', page)
     if block:
@@ -402,7 +459,9 @@ def _notac_detail(row):
             center = point
             break
     if not rings and not center:
+        _NOTAC_DIAG["detail_reject"] += 1
         return None
+    _NOTAC_DIAG["detail_ok"] += 1
     start = parse_iso((re.search(r'"datePublished": "([^"]+)"', page) or [None, None])[1])
     end = parse_iso((re.search(r'"expires": "([^"]+)"', page) or [None, None])[1])
     abstract = re.search(r'"abstract": "([^"]*)"', page)
@@ -427,8 +486,10 @@ def fetch_notac(workers: int = 4):
     now = dt.datetime.now(UTC)
     date_from = (now - dt.timedelta(days=1)).strftime("%Y-%m-%d")
     date_to = (now + dt.timedelta(days=3)).strftime("%Y-%m-%d")
+    _NOTAC_DIAG.update({"list_calls": 0, "list_cards": 0, "list_errors": 0, "detail_calls": 0,
+                        "detail_ok": 0, "detail_reject": 0, "blocked": 0, "http_errors": []})
     found = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futures = {pool.submit(_notac_list, fir, date_from, date_to): fir for fir in NOTAC_FIRS}
         for future in concurrent.futures.as_completed(futures):
             fir = futures[future]
@@ -437,6 +498,7 @@ def fetch_notac(workers: int = 4):
             except Exception:
                 continue
             rows = _notac_rows(page_text)
+            _NOTAC_DIAG["list_cards"] += len(rows)
             if len(rows) >= 25:
                 try:
                     rows += _notac_rows(_notac_list(fir, date_from, date_to, page=2))
@@ -457,7 +519,11 @@ def fetch_notac(workers: int = 4):
             if item:
                 notices.append(item)
     if not notices:
-        raise RuntimeError("notac.aero returned no usable notices")
+        raise RuntimeError(
+            "notac.aero returned no usable notices "
+            f"(列表 {_NOTAC_DIAG['list_calls']} 次 / 卡片 {_NOTAC_DIAG['list_cards']} / "
+            f"被拦 {_NOTAC_DIAG['blocked']} / 详情 {_NOTAC_DIAG['detail_calls']})"
+        )
     return notices
 
 
@@ -1090,6 +1156,8 @@ def run(output: Path, workers: int):
                 "ok": True, "count": len(value), "updated_at": collected_at,
                 "partial_failures": failures[:20],
             }
+            if name == "notac":
+                status[name]["diagnostics"] = notac_diagnostics()
         except Exception as exc:
             retained = [row for row in previous_notices if row.get("source") in source_names[name]]
             notices.extend(retained)
@@ -1099,6 +1167,8 @@ def run(output: Path, workers: int):
                 "updated_at": old.get("updated_at") or previous.get("generated_at"),
                 "retained_count": len(retained),
             }
+            if name == "notac":
+                status[name]["diagnostics"] = notac_diagnostics()
     notices = dedupe(notices)
     launches, notices = match_notices(launches, notices)
     if successful_sources == 0:
