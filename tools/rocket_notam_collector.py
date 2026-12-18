@@ -806,6 +806,22 @@ def notice_centroid(notice):
     return sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points)
 
 
+def notice_extent_km(notice):
+    """航警的近似直径（km）。机场周边的小圆圈不可能是发射落区。"""
+    points = [point for ring in notice.get("rings") or [] for point in ring if len(point) >= 2]
+    if len(points) < 3:
+        radius = notice.get("radius_nm")
+        try:
+            return float(radius) * 1.852 * 2 if radius else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+    lat0 = sum(p[0] for p in points) / len(points)
+    lon0 = sum(p[1] for p in points) / len(points)
+    distances = [haversine_km(lat0, lon0, p[0], p[1]) for p in points]
+    distances = [value for value in distances if value is not None]
+    return 2 * max(distances) if distances else 0.0
+
+
 def match_notices(launches, notices):
     """把航警挂到「发射时刻 + 射向走廊」都吻合的任务上。
 
@@ -840,12 +856,16 @@ def match_notices(launches, notices):
                 continue
             if distance > 3500 and not strong:
                 continue
+            # 落区是面状大范围；机场周边几公里的圆圈不参与关联
+            if notice_extent_km(notice) < 20:
+                continue
             bearing = None
             if center:
                 bearing = bearing_deg(float(launch["lat"]), float(launch["lon"]), center[0], center[1])
             pools[launch_id].append({
                 "notice": notice, "distance": distance, "bearing": bearing,
                 "hazard": bool(HAZARD_TEXT.search(text)), "tight": bool(span and span <= dt.timedelta(hours=8)),
+                "span": span, "lead": abs((net - start).total_seconds()) if start else None,
             })
 
     scored = []
@@ -854,9 +874,8 @@ def match_notices(launches, notices):
         rows = pools.get(launch_id) or []
         if not rows:
             continue
-        corridor = launch_azimuth(launch)
-        if corridor is None:
-            corridor = min(rows, key=lambda row: row["distance"])["bearing"]
+        # 先算与射向无关的基础分
+        base = []
         for row in rows:
             distance = row["distance"]
             score, reasons = 40, ["发射时刻落在航警有效期内"]
@@ -872,20 +891,33 @@ def match_notices(launches, notices):
                 score += 14; reasons.append(f"二级落区 {distance:.0f} km")
             else:
                 score += 6; reasons.append(f"远场落区 {distance:.0f} km")
+            if row["hazard"]:
+                score += 8; reasons.append("危险区/航天活动措辞")
+            # 同一发次的落区通告是一批同时生效的：短窗航警若离起飞时刻太远，是别的发次
+            span, lead = row.get("span"), row.get("lead")
+            if span and span <= dt.timedelta(hours=12) and lead and lead > 3 * 3600:
+                score -= 30; reasons.append(f"与起飞时刻相差 {lead / 3600:.1f} h")
+            # 跨天以上的长时窗通告只有贴着发射场的基地禁飞区才可信
+            elif span and span > dt.timedelta(hours=12) and distance > 600:
+                score -= 20; reasons.append("长时窗通告且远离发射场")
+            if row["notice"].get("source") == "FAA TFR" and "USA" in str(launch.get("place") or "").upper():
+                score += 10; reasons.append("FAA 太空行动 TFR")
+            base.append((score, reasons, row))
+        # 走廊锚点必须是「本任务自己最可信的那块」：基础分最高、同分取更近的。
+        # 之前用最近一块航警定走廊，一旦最近那块本身是误配（邻国 FIR 的常规危险区），
+        # 真落区反而被判偏离射向，误配全部留下——这才是 12-21 那次匹配错乱的根因。
+        anchor = max(base, key=lambda item: (item[0], -item[2]["distance"]))
+        corridor = anchor[2]["bearing"]
+        for score, reasons, row in base:
+            distance = row["distance"]
             if corridor is not None and row["bearing"] is not None and distance > 120:
                 delta = abs((row["bearing"] - corridor + 180) % 360 - 180)
                 if delta <= 20:
                     score += 25; reasons.append(f"射向偏差 {delta:.0f}°")
                 elif delta <= 40:
                     score += 14; reasons.append(f"射向偏差 {delta:.0f}°")
-                elif delta <= 45:
-                    pass
-                else:
+                elif delta > 45:
                     score -= 40; reasons.append(f"偏离射向 {delta:.0f}°")
-            if row["hazard"]:
-                score += 8; reasons.append("危险区/航天活动措辞")
-            if row["notice"].get("source") == "FAA TFR" and "USA" in str(launch.get("place") or "").upper():
-                score += 10; reasons.append("FAA 太空行动 TFR")
             scored.append({
                 "notice": row["notice"], "launch_id": launch_id,
                 "score": score, "distance": distance, "reasons": reasons,
@@ -898,7 +930,7 @@ def match_notices(launches, notices):
     for items in by_notice.values():
         items.sort(key=lambda item: (-item["score"], item["distance"]))
         best = items[0]["score"]
-        accepted = [item for item in items if item["score"] >= 62 and item["score"] >= best - 5]
+        accepted = [item for item in items if item["score"] >= 70 and item["score"] >= best - 5]
         notice = items[0]["notice"]
         notice["matched_launch_ids"] = [item["launch_id"] for item in accepted]
         notice["match_confidence"] = "high" if best >= 80 else "medium"
