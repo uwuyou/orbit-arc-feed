@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <title>全球发射场 · 任务总览 | Global Launch Sites &amp; Missions</title>
 <link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
-<link rel="stylesheet" href="./home.css?v=6" />
+<link rel="stylesheet" href="./home.css?v=8" />
 <link rel="stylesheet" href="./nav.css?v=1" />
 </head>
 <body>
@@ -106,8 +106,11 @@
     <span><i class="lg-site"></i>发射场</span>
     <span><i class="lg-next"></i>即将发射</span>
     <span><i class="lg-hist"></i>历史任务</span>
-    <span class="lg-notam-item" hidden><i class="lg-notam"></i>任务航警 · 点击看任务</span>
-    <span class="lg-notam-item2" hidden><i class="lg-notam-grey"></i>其他航警范围 / 点状通告</span>
+    <span class="lg-notam-item" hidden><i class="lg-t24"></i>24h 内</span>
+    <span class="lg-notam-item" hidden><i class="lg-t72"></i>3 天内</span>
+    <span class="lg-notam-item" hidden><i class="lg-t7"></i>7 天内</span>
+    <span class="lg-notam-item" hidden><i class="lg-t30"></i>30 天内</span>
+    <span class="lg-notam-item2" hidden>其他航警范围 / 点状通告</span>
   </div>
 
   <button class="home-notam-tab" id="btnNotamPaste" title="粘贴航警 NOTAM 原文并绘制">航警录入</button>
@@ -140,6 +143,6 @@
   window.CESIUM_ION_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6InBjQzd5dm9CMGVHX0xEdG0iLCJqdGkiOiJhMWExZjllZi0yNzM1LTQ3ODAtYWJmMS00YzMxODZkOWJjNTUiLCJpZCI6NDg0OTM1LCJzdWIiOiJ1d3V5b3UiLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoiZWFydGgzZCIsImlhdCI6MTc4ODk1MzIyNH0.Ibr514GpPiUQ2ldGOm1-ks7pBxqetO8FZYCUKn-_3Qk';
 </script>
 <script src="./vendor/cesium/Cesium.js"></script>
-<script type="module" src="./src/home.js?v=18"></script>
+<script type="module" src="./src/home.js?v=21"></script>
 </body>
 </html>

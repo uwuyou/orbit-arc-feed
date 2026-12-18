@@ -107,6 +107,8 @@ def compact_coord(deg: str, minute: str, second: str, hemi: str) -> float:
 def coordinate_rings(text: str):
     """Parse common DMS and DM coordinate pairs from NOTAM/MSI prose."""
     patterns = (
+        # 海警（NAVAREA/HYDRO）写法：25-56.00N 097-09.00W，度-分.分 半球
+        re.compile(r"(\d{2})-(\d{2}(?:\.\d+)?)\s*([NS])\s*[, ]*\s*(\d{3})-(\d{2}(?:\.\d+)?)\s*([EW])"),
         # 28.85N 080.70W 之类：数字在前、半球字母在后
         re.compile(r"(\d{2})(\d{2})(\d{2})([NS])\s*[/, -]*\s*(\d{3})(\d{2})(\d{2})([EW])"),
         re.compile(r"(\d{2})(\d{2})([NS])\s*[/, -]*\s*(\d{3})(\d{2})([EW])"),
@@ -115,10 +117,17 @@ def coordinate_rings(text: str):
         re.compile(r"\b([NS])(\d{2})(\d{2})\s*([EW])(\d{3})(\d{2})\b"),
     )
 
-    def scan(pattern, order, dm=False):
+    def scan(pattern, order, dm=False, msi=False):
         pts = []
         for match in pattern.finditer(text or ""):
             a = match.groups()
+            if msi:
+                lat = int(a[0]) + float(a[1]) / 60
+                lon = int(a[3]) + float(a[4]) / 60
+                lat = -lat if a[2] == "S" else lat
+                lon = -lon if a[5] == "W" else lon
+                pts.append([lat, lon])
+                continue
             if order == "suffix":
                 sec_lat = "0" if dm else a[2]
                 sec_lon = "0" if dm else a[6]
@@ -138,13 +147,15 @@ def coordinate_rings(text: str):
             pts.append([lat, lon])
         return pts
 
-    points = scan(patterns[0], "suffix")
+    points = scan(patterns[0], "suffix", msi=True)
     if len(points) < 3:
-        points = scan(patterns[2], "prefix")
+        points = scan(patterns[1], "suffix")
     if len(points) < 3:
-        points = scan(patterns[1], "suffix", dm=True)
+        points = scan(patterns[3], "prefix")
     if len(points) < 3:
-        points = scan(patterns[3], "prefix", dm=True)
+        points = scan(patterns[2], "suffix", dm=True)
+    if len(points) < 3:
+        points = scan(patterns[4], "prefix", dm=True)
     cleaned = []
     for point in points:
         if not cleaned or point != cleaned[-1]:

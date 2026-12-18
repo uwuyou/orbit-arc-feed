@@ -8,7 +8,7 @@ import {
   missionQuery,
   FALLBACK_MISSIONS,
 } from "./missions.js?v=11";
-import { loadRocketFeed } from "./notam.js?v=9";
+import { loadRocketFeed, orbitInclination } from "./notam.js?v=9";
 import { createImageryProvider } from "./terrain.js?v=14";
 
 /* 全球主要发射场（静态目录，保证离线也能浏览；任务按最近场地聚合） */
@@ -282,7 +282,7 @@ function drawMissionMarkers() {
       position: Cesium.Cartesian3.fromDegrees(Number(m.lon), Number(m.lat), 0),
       point: {
         pixelSize: m.id === state.selected?.id ? 9 : 6,
-        color: Cesium.Color.fromCssColorString(hist ? "#93a6b2" : "#6fd6f2"),
+        color: Cesium.Color.fromCssColorString(hist ? "#93a6b2" : launchTier(Date.parse(m.net || "")).fill),
         outlineColor: Cesium.Color.fromCssColorString("#04121a"),
         outlineWidth: 1.2,
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
@@ -574,6 +574,22 @@ function noticesForMission(m) {
   return rows;
 }
 
+/* 任务 → 有效航警条数，列表渲染时只扫一遍 feed */
+function noticeCountMap() {
+  const map = new Map();
+  const now = Date.now();
+  for (const n of state.feed?.notices || []) {
+    if (!hasGeometry(n) || !Array.isArray(n.matched_launch_ids)) continue;
+    const end = Date.parse(n.end || "");
+    if (Number.isFinite(end) && end < now) continue;
+    for (const id of n.matched_launch_ids) {
+      const key = String(id);
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+  }
+  return map;
+}
+
 function noticeCentroid(n) {
   const pts = [];
   for (const ring of n.rings || []) for (const p of ringToLonLat(ring)) pts.push(p);
@@ -611,7 +627,7 @@ function noticeRect(n) {
 
 /* 沿大圆插值（高度抬高，避免长距离直线穿地）
  * 参考站那条青色虚线箭头就是这么画的。 */
-function arcPositions(fromLonLat, toLonLat, height = 30000, steps = 96) {
+function arcPositions(fromLonLat, toLonLat, height = 30000, steps = 96, endHeight = height) {
   const [lon1, lat1] = fromLonLat;
   const [lon2, lat2] = toLonLat;
   const toRad = Math.PI / 180;
@@ -634,7 +650,68 @@ function arcPositions(fromLonLat, toLonLat, height = 30000, steps = 96) {
     const z = A * Math.sin(p1.lat) + B * Math.sin(p2.lat);
     const lat = Math.atan2(z, Math.hypot(x, y)) / toRad;
     const lon = Math.atan2(y, x) / toRad;
-    pts.push(lon, lat, height);
+    pts.push(lon, lat, height + (endHeight - height) * f);
+  }
+  return Cesium.Cartesian3.fromDegreesArrayHeights(pts);
+}
+
+/* 起点沿方位角前推 distKm，返回 [lon, lat] */
+function greatCircleDestination(lat, lon, bearingDeg, distKm) {
+  const toRad = Math.PI / 180;
+  const d = distKm / 6371;
+  const b = bearingDeg * toRad;
+  const p1 = lat * toRad;
+  const l1 = lon * toRad;
+  const p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+  const l2 = l1 + Math.atan2(
+    Math.sin(b) * Math.sin(d) * Math.cos(p1),
+    Math.cos(d) - Math.sin(p1) * Math.sin(p2),
+  );
+  return [((l2 / toRad + 540) % 360) - 180, p2 / toRad];
+}
+
+function bearingDeg(lon1, lat1, lon2, lat2) {
+  const toRad = Math.PI / 180;
+  const p1 = lat1 * toRad;
+  const p2 = lat2 * toRad;
+  const dl = (lon2 - lon1) * toRad;
+  const y = Math.sin(dl) * Math.cos(p2);
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+  return ((Math.atan2(y, x) / toRad) + 360) % 360;
+}
+
+function groundKm(lon1, lat1, lon2, lat2) {
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/* 入轨高度（km）：按轨道类型给一个典型值 */
+const ORBIT_ALT_KM = {
+  LEO: 400, ISS: 420, SSO: 500, PO: 600, POLAR: 600,
+  GTO: 250, GEO: 35786, MEO: 20000, HEO: 500, TLI: 250, LUNAR: 250, SUBORBITAL: 150,
+};
+
+/* 轨道地面轨迹：过入轨点、倾角为 incDeg 的整条大圆（取 ±spanDeg） */
+function orbitTrackPositions(lat0, lon0, incDeg, altM, spanDeg = 70) {
+  const toRad = Math.PI / 180;
+  const i = Math.max(0.5, Math.min(179.5, incDeg)) * toRad;
+  const sinI = Math.sin(i);
+  if (Math.abs(sinI) < 1e-6) return null;
+  const ratio = Math.max(-1, Math.min(1, Math.sin(lat0 * toRad) / sinI));
+  const u0 = Math.asin(ratio);
+  const nodeLon = lon0 * toRad - Math.atan2(Math.cos(i) * Math.sin(u0), Math.cos(u0));
+  const pts = [];
+  const steps = 72;
+  const span = spanDeg * toRad;
+  for (let k = 0; k <= steps; k++) {
+    const u = u0 - span + (2 * span * k) / steps;
+    const lat = Math.asin(sinI * Math.sin(u));
+    const lon = nodeLon + Math.atan2(Math.cos(i) * Math.sin(u), Math.cos(u));
+    pts.push(((lon / toRad + 540) % 360) - 180, lat / toRad, altM);
   }
   return Cesium.Cartesian3.fromDegreesArrayHeights(pts);
 }
@@ -649,31 +726,93 @@ function drawMissionDirection(m, notices) {
   const primary = notices[0];
   const c = primary ? noticeCentroid(primary) : null;
   if (!c) return;
-  const line = arcPositions([Number(m.lon), Number(m.lat)], c);
+  const padLon = Number(m.lon);
+  const padLat = Number(m.lat);
   const add = (options) => {
     const ent = viewer.entities.add(options);
     missionDirEntities.push(ent);
     return ent;
   };
+  const dirColor = launchTier(Date.parse(m.net || "")).line;
+  const dirFill = launchTier(Date.parse(m.net || "")).fill;
+  const color = Cesium.Color.fromCssColorString(dirColor);
+
+  // 1) 发射场 → 主落区：贴地的射向走廊
+  const corridor = arcPositions([padLon, padLat], c);
   add({
     polyline: {
-      positions: line,
+      positions: corridor,
       width: 2.5,
-      material: new Cesium.PolylineDashMaterialProperty({
-        color: Cesium.Color.fromCssColorString("#6fd6f2"),
-        dashLength: 16,
-      }),
+      material: new Cesium.PolylineDashMaterialProperty({ color, dashLength: 16 }),
     },
   });
-  // 箭头：取路径末端一小段，用箭头材质
-  const head = line.slice(Math.max(0, line.length - 8));
+
+  // 2) 落区之外继续沿同一方位爬升到入轨点，再画出该任务的轨道
+  const orbitKey = String(m.orbit || "").toUpperCase().replace(/[^A-Z]/g, "");
+  const altKm = ORBIT_ALT_KM[orbitKey] ?? 400;
+  const bearing = bearingDeg(padLon, padLat, c[0], c[1]);
+  const toHazardKm = groundKm(padLon, padLat, c[0], c[1]);
+  const insertKm = Math.min(6000, Math.max(toHazardKm * 1.45, 900));
+  const insert = greatCircleDestination(padLat, padLon, bearing, insertKm);
+  const ascent = arcPositions(c, insert, 30000, 48, altKm * 1000);
+  add({
+    polyline: {
+      positions: ascent,
+      width: 2,
+      material: new Cesium.PolylineDashMaterialProperty({ color, dashLength: 24, dashPattern: 96 }),
+    },
+  });
+
+  const inc = orbitInclination(m);
+  const track = orbitTrackPositions(insert[1], insert[0], inc, altKm * 1000);
+  if (track) {
+    add({
+      polyline: {
+        positions: track,
+        width: 1.6,
+        material: Cesium.Color.fromCssColorString(dirFill).withAlpha(0.75),
+      },
+    });
+  }
+
+  // 箭头：在入轨点指向飞行方向
+  const head = ascent.slice(Math.max(0, ascent.length - 8));
   add({
     polyline: {
       positions: head,
-      width: 16,
-      material: new Cesium.PolylineArrowMaterialProperty(Cesium.Color.fromCssColorString("#6fd6f2")),
+      width: 14,
+      material: new Cesium.PolylineArrowMaterialProperty(color),
     },
   });
+  // 入轨点标记
+  add({
+    name: `${m.nameCn || m.name} 入轨点`,
+    position: Cesium.Cartesian3.fromDegrees(insert[0], insert[1], altKm * 1000),
+    point: {
+      pixelSize: 6,
+      color: Cesium.Color.fromCssColorString(dirFill),
+      outlineColor: Cesium.Color.fromCssColorString("#04121a"),
+      outlineWidth: 1.2,
+      disableDepthTestDistance: 0,
+    },
+  });
+}
+
+/* 航警/任务按「距发射还有多久」分档配色：越近越红，越远越冷 */
+const TIME_TIERS = [
+  { max: 24 * 3600e3, fill: "#ff4d3d", line: "#ff9c90", label: "24h 内" },
+  { max: 72 * 3600e3, fill: "#ff9f45", line: "#ffc585", label: "3 天内" },
+  { max: 7 * 86400e3, fill: "#ffd75a", line: "#ffe89a", label: "7 天内" },
+  { max: 30 * 86400e3, fill: "#5fd0a8", line: "#9ce8c8", label: "30 天内" },
+  { max: Infinity, fill: "#8fb0c8", line: "#c2d6e6", label: "30 天外" },
+];
+const FAR_TIER = TIME_TIERS[TIME_TIERS.length - 1];
+
+function launchTier(netMs) {
+  if (!Number.isFinite(netMs)) return FAR_TIER;
+  const left = netMs - Date.now();
+  if (left < 0) return TIME_TIERS[0];
+  return TIME_TIERS.find((tier) => left <= tier.max) || FAR_TIER;
 }
 
 /* 相机取景：覆盖发射场与关联航警（留边距），或单独的航警矩形 */
@@ -729,18 +868,23 @@ function drawFeedNotices() {
       feedEntities.push(ent);
       return ent;
     };
-    const fillCss = mission ? "#ff5a4d" : "#7d93ad";
-    const lineCss = mission ? "#ff8a7a" : "#a7c0d8";
+    // 关联到任务的航警跟随该任务的「距发射时间」配色；无任务归属的保持中性灰蓝
+    const fillCss = mission ? launchTier(Date.parse(mission.net || "")).fill : "#7d93ad";
+    const lineCss = mission ? launchTier(Date.parse(mission.net || "")).line : "#a7c0d8";
 
     if (rings.length) {
       const ext = noticeExtentKm(n);
-      // 机场周边那种几百米的小方框不画，地球才干净（发射航警/关联任务除外）
-      if (!mission && !hazard && ext < 30) continue;
+      // 几百米级的碎面（障碍物、临时小禁区）彻底丢弃；几十公里级的小面保留，
+      // 但只在放大后出现，既不丢数据也不糊住全球视图
+      if (!mission && !hazard && ext < 6) continue;
+      const tiny = !mission && !hazard && ext < 30;
       if (mission) linked++;
       else greyCount++;
       const fillAlpha = mission ? 0.34 : ext > 800 ? 0.12 : 0.2;
       // 非任务航警在总览高度隐藏，放大后才出现：全球视图保持干净
-      const nearOnly = mission ? undefined : new Cesium.DistanceDisplayCondition(0, 1.5e7);
+      const nearOnly = mission
+        ? undefined
+        : new Cesium.DistanceDisplayCondition(0, tiny ? 2.6e6 : 1.5e7);
       for (const ll of rings) {
         // 高度抬 120 m：避免与椭球地表 z-fighting，同时不依赖地面分类
         //（某些移动端 GPU 的 ClassificationType.TERRAIN 会静默失败）
@@ -801,8 +945,8 @@ function drawFeedNotices() {
       },
     });
   }
-  const legend = document.querySelector(".lg-notam-item");
-  if (legend) legend.hidden = linked === 0;
+  const legend = document.querySelectorAll(".lg-notam-item");
+  legend.forEach((node) => { node.hidden = linked === 0; });
   const legend2 = document.querySelector(".lg-notam-item2");
   if (legend2) legend2.hidden = !greyCount && !dotCount;
 }
@@ -819,6 +963,7 @@ function renderMissions() {
   const cloudBtn = el.filters.querySelector('button[data-filter="twilight"]');
   if (cloudBtn) cloudBtn.textContent = `火箭云 ${state.items.filter((m) => m.rocketCloud).length}`;
   const items = visibleMissions();
+  const notamCount = noticeCountMap();
   el.missionList.innerHTML = "";
   if (!items.length) {
     el.missionList.innerHTML = `<li class="mission-empty">${
@@ -831,17 +976,26 @@ function renderMissions() {
     const li = document.createElement("li");
     li.className = "mission-item" + (m.id === state.selected?.id ? " active" : "");
     li.title = m.name;
+    const nCount = notamCount.get(String(m.id)) || 0;
+    // 与地球上的航警/任务点同色：按距发射时间分档
+    li.style.setProperty("--mc", launchTier(Date.parse(m.net || "")).fill);
     const badges = [
+      nCount ? `<span class="mi-badge notam">航警 ${nCount}</span>` : "",
       m.crewedReturn ? '<span class="mi-badge ret">载人返回</span>' : "",
       m.crewed ? '<span class="mi-badge crew">载人出发</span>' : "",
       m.rocketCloud ? '<span class="mi-badge cloud">火箭云</span>' : "",
     ].join("");
+    const notamCell = m.crewedReturn
+      ? '<span class="mi-notam">不适用</span>'
+      : nCount
+        ? `<span class="mi-notam has">航警 ${nCount} 条</span>`
+        : '<span class="mi-notam">无航警</span>';
     li.innerHTML = `
       <div class="mi-top"><span class="mi-name">${m.nameCn || m.name}</span>${badges}</div>
       <div class="mi-meta">${m.rocketCn || "—"} · ${m.siteCn || m.site || "—"}</div>
       <div class="mi-foot">
         <span>当地 ${lp.dateLabel} ${lp.timeLabel}</span>
-        <span class="mi-orbit">${m.crewedReturn ? "返回" : m.orbitCn || ""}</span>
+        <span class="mi-orbit">${notamCell} · ${m.crewedReturn ? "返回" : m.orbitCn || ""}</span>
       </div>`;
     li.addEventListener("click", () => selectMission(m));
     el.missionList.appendChild(li);
@@ -930,8 +1084,10 @@ function selectMission(m, opts = {}) {
       mdNotam.innerHTML = `<b>已关联航警（主方向）</b><span>${pId} · 距发射场 ${distTxt}${more}</span>`;
       mdNotam.hidden = false;
     } else {
-      mdNotam.hidden = true;
-      mdNotam.innerHTML = "";
+      mdNotam.hidden = isReturn;
+      mdNotam.innerHTML = isReturn
+        ? ""
+        : `<b>航天航警</b><span>未匹配到该任务的航警范围（数据源暂无此发次通告）</span>`;
     }
   }
   drawMissionDirection(m, notices);
