@@ -9,7 +9,7 @@ import { CameraDirector } from "./camera.js?v=9";
 import { UI } from "./ui.js";
 import { VoiceAnnouncer } from "./voice.js";
 import { MissionBrowser, missionFromParams, localParts, applyMissionToSite, localCity, timeZoneLabel, sunElevationDeg, sunSubpoint } from "./missions.js?v=11";
-import { azimuthForMission, deriveRangeInfo, resolveNotamMatch, loadRocketFeed, matchLaunchFeed } from "./notam.js?v=8";
+import { azimuthForMission, deriveRangeInfo, resolveNotamMatch, loadRocketFeed, matchLaunchFeed } from "./notam.js?v=9";
 import { Observer } from "./observer.js";
 import { createTwilightBand } from "./twilight.js?v=11";
 import { drawTransitBands, createTransitPreview, buildTransitKml, moonEcef } from "./transit.js?v=11";

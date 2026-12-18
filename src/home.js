@@ -8,7 +8,7 @@ import {
   missionQuery,
   FALLBACK_MISSIONS,
 } from "./missions.js?v=11";
-import { loadRocketFeed } from "./notam.js?v=8";
+import { loadRocketFeed } from "./notam.js?v=9";
 import { createImageryProvider } from "./terrain.js?v=14";
 
 /* 全球主要发射场（静态目录，保证离线也能浏览；任务按最近场地聚合） */

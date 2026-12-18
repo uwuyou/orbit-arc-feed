@@ -438,9 +438,13 @@ export async function resolveNotamMatch(mission) {
 /* ------------------------------------------------- rocket feed (真实航警)
  * tools/rocket_notam_collector.py 定期抓取全球航警（notammap.org 全球 NOTAM、
  * FAA TFR 航天活动区、NGA NAVAREA/HYDROLANT 航海通告）并与 LL2 发射任务
- * 预匹配，原子化写入 data/rocket_feed.json 随站点部署。浏览器只读快照。 */
-const FEED_URL = "./data/rocket_feed.json";
-const FEED_CACHE_KEY = "rocket.feed.v4";
+ * 预匹配，原子化写入 data/rocket_feed.json。线上优先读 GitHub Actions 每小时
+ * 刷新的那一份，读不到再退回部署包里自带的快照。 */
+const FEED_URLS = [
+  "https://raw.githubusercontent.com/uwuyou/orbit-arc-feed/main/data/rocket_feed.json",
+  "./data/rocket_feed.json",
+];
+const FEED_CACHE_KEY = "rocket.feed.v5";
 const FEED_CACHE_TTL = 30 * 60 * 1000;
 
 export async function loadRocketFeed(timeoutMs = 15000) {
@@ -455,14 +459,21 @@ export async function loadRocketFeed(timeoutMs = 15000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(FEED_URL, { signal: controller.signal, cache: "no-cache" });
-    if (!res.ok) throw new Error(`feed HTTP ${res.status}`);
-    const feed = await res.json();
-    if (!feed?.notices?.length) throw new Error("feed 为空");
-    try {
-      sessionStorage.setItem(FEED_CACHE_KEY, JSON.stringify({ at: Date.now(), feed }));
-    } catch {}
-    return feed;
+    for (const url of FEED_URLS) {
+      try {
+        const res = await fetch(url, { signal: controller.signal, cache: "no-cache" });
+        if (!res.ok) continue;
+        const feed = await res.json();
+        if (!feed?.notices?.length) continue;
+        try {
+          sessionStorage.setItem(FEED_CACHE_KEY, JSON.stringify({ at: Date.now(), feed }));
+        } catch {}
+        return feed;
+      } catch {
+        // 该源不可用就试下一个
+      }
+    }
+    throw new Error("航警数据不可用");
   } finally {
     clearTimeout(timer);
   }

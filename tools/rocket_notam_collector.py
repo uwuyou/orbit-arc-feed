@@ -698,9 +698,16 @@ def normalise_daip_item(item, fir):
 
 
 def dedupe(rows):
+    """同一条 NOTAM 可能被多个源收录（几何细节不同），按编号 + FIR 去重，
+    官方源优先：ICAO DAIP > notac > FAA > notammap。"""
+    priority = {"ICAO DAIP": 0, "NOTAC": 1, "FAA notamSearch": 2, "FAA TFR": 3}
     result, seen = [], set()
-    for row in rows:
-        key = (row.get("kind"), str(row.get("notice_id", "")).upper(), json.dumps(row.get("rings", []), sort_keys=True))
+    for row in sorted(rows, key=lambda item: priority.get(item.get("source"), 9)):
+        key = (
+            row.get("kind"),
+            str(row.get("notice_id", "")).upper(),
+            str(row.get("fir") or "").upper(),
+        )
         if key in seen:
             continue
         seen.add(key)
