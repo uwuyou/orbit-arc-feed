@@ -537,12 +537,12 @@ function credibleMatch(n, m) {
   if (!m) return false;
   const d = noticeDistanceKm(n, [Number(m.lon), Number(m.lat)]);
   if (!Number.isFinite(d)) return true;
-  const limit = String(n.kind || "").toUpperCase() === "FAA_TFR" ? 400 : 3000;
+  const limit = String(n.kind || "").toUpperCase() === "FAA_TFR" ? 400 : 6000;
   return d <= limit;
 }
 
 function missionForNotice(n) {
-  if (!isLaunchHazard(n) || !hasGeometry(n)) return null;
+  if (!hasGeometry(n)) return null;  // 关联由采集器按时间窗 + 射向判定，前端不再用关键词二次过滤
   if (!Array.isArray(n.matched_launch_ids)) return null;
   for (const id of n.matched_launch_ids) {
     const m = state.items.find((x) => String(x.id) === String(id));
@@ -555,7 +555,7 @@ function noticesForMission(m) {
   if (!m) return [];
   const now = Date.now();
   const rows = (state.feed?.notices || []).filter((n) => {
-    if (!isLaunchHazard(n) || !hasGeometry(n)) return false;
+    if (!hasGeometry(n)) return false;
     if (!Array.isArray(n.matched_launch_ids) || !n.matched_launch_ids.map(String).includes(String(m.id))) return false;
     const end = Date.parse(n.end || "");
     if (Number.isFinite(end) && end < now) return false;

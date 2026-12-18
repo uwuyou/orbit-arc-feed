@@ -740,55 +740,173 @@ def text_tokens(value):
     return {token for token in re.findall(r"[A-Z0-9-]{4,}", str(value or "").upper()) if token not in ignored}
 
 
+# 轨道倾角 → 射向，与前端 src/notam.js 的 azimuthForOrbit 保持一致
+ORBIT_INCLINATIONS = {
+    "LEO": 28.5, "ISS": 51.6, "SSO": 97.8, "PO": 90, "POLAR": 90, "GTO": 27,
+    "GEO": 0, "MEO": 55, "HEO": 63.4, "TLI": 28.6, "LUNAR": 28.6, "SUBORBITAL": 45,
+}
+HAZARD_TEXT = re.compile(
+    r"DANGER\s+AREA|RESTRICTED\s+AREA|TEMPORARY\s+DANGER|SPACE\s+OPS|ROCKET|AEROSPACE|DEBRIS",
+    re.I,
+)
+MATCH_WINDOW = dt.timedelta(hours=4)
+MATCH_LIMIT_PER_LAUNCH = 8
+
+
+def launch_azimuth(launch):
+    """由轨道倾角和发射场纬度反推射向（正东为 90°）；轨道不明时返回 None。"""
+    try:
+        lat = float(launch.get("lat"))
+    except (TypeError, ValueError):
+        return None
+    orbit = re.sub(r"[^A-Z]", "", str(launch.get("orbit") or "").upper())
+    inclination = ORBIT_INCLINATIONS.get(orbit)
+    if inclination is None:
+        name = str(launch.get("name") or "").lower()
+        if "starlink" in name:
+            inclination = 97.8 if float(launch.get("lon") or 0) < -100 else 53.0
+        elif "iss" in name:
+            inclination = 51.6
+        else:
+            return None
+    cos_lat = math.cos(math.radians(lat)) or 1e-6
+    ratio = max(-1.0, min(1.0, math.cos(math.radians(inclination)) / cos_lat))
+    azimuth = math.degrees(math.asin(ratio))
+    if ratio < 0:
+        azimuth = 180 - azimuth  # 逆行轨道向西南
+    return azimuth % 360
+
+
+def bearing_deg(from_lat, from_lon, to_lat, to_lon):
+    p1, p2 = math.radians(from_lat), math.radians(to_lat)
+    dlon = math.radians(to_lon - from_lon)
+    y = math.sin(dlon) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dlon)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def notice_centroid(notice):
+    points = [point for ring in notice.get("rings") or [] for point in ring if len(point) >= 2]
+    if not points:
+        if notice.get("lat") is not None and notice.get("lon") is not None:
+            return float(notice["lat"]), float(notice["lon"])
+        return None
+    return sum(p[0] for p in points) / len(points), sum(p[1] for p in points) / len(points)
+
+
 def match_notices(launches, notices):
-    """Associate warnings conservatively; unmatched warnings are never discarded."""
-    by_launch = {str(launch.get("id")): [] for launch in launches if launch.get("id")}
+    """把航警挂到「发射时刻 + 射向走廊」都吻合的任务上。
+
+    发射落区航警的特征：有效期只覆盖起飞前后几小时，位置沿射向排开
+    （近场禁飞 + 数百到数千公里外的落区）。轨道已知时用轨道反推射向；
+    轨道不明时用最近一块落区的方位当走廊，保证走廊自洽。"""
+    pools = {str(launch.get("id")): [] for launch in launches if launch.get("id")}
     for notice in notices:
         start, end = parse_iso(notice.get("start")), parse_iso(notice.get("end"))
-        notice_text = " ".join(str(notice.get(key) or "") for key in ("raw", "description", "notice_id", "country", "fir"))
-        warning_tokens = text_tokens(notice_text)
-        candidates = []
+        if not start and not end:
+            continue
+        text = " ".join(str(notice.get(key) or "") for key in ("raw", "description", "notice_id", "country", "fir"))
+        span = (end - start) if (start and end) else None
+        strong = bool(re.search(r"SPACE\s+OPS|ROCKET|AEROSPACE|DEBRIS|SPLASHDOWN|MISSILE", text, re.I))
+        # 发射落区的有效期通常只有几小时到两三天；跨周的军事区/永久禁区不是落区
+        if span and span > dt.timedelta(days=3) and not strong:
+            continue
+        if span and span > dt.timedelta(days=14):
+            continue
+        center = notice_centroid(notice)
         for launch in launches:
             launch_id, net = str(launch.get("id") or ""), parse_iso(launch.get("net"))
-            if not launch_id or not net:
+            if not launch_id or not net or launch.get("lat") is None or launch.get("lon") is None:
                 continue
-            if start and end and not start - dt.timedelta(hours=12) <= net <= end + dt.timedelta(hours=12):
+            if start and end:
+                if not (start - MATCH_WINDOW <= net <= end + MATCH_WINDOW):
+                    continue
+            elif abs((net - start).total_seconds()) > 24 * 3600:
                 continue
-            if start and not end and abs((net - start).total_seconds()) > 8 * 86400:
-                continue
-            if not start and not end:
-                continue
-            score, reasons = 30, ["发射时间落入航警有效窗口"]
             distance = notice_distance_km(notice, launch)
-            if distance is not None:
-                if distance <= 180:
-                    score += 50; reasons.append(f"边界距发射场 {distance:.0f} km")
-                elif distance <= 600:
-                    score += 35; reasons.append(f"边界距发射场 {distance:.0f} km")
-                elif distance <= 1800:
-                    score += 16; reasons.append(f"下游区域距发射场 {distance:.0f} km")
-                else:
-                    score -= 15
-            launch_tokens = text_tokens(" ".join(str(launch.get(key) or "") for key in ("name", "rocket", "pad", "place")))
-            overlap = sorted(launch_tokens & warning_tokens)
-            if overlap:
-                score += min(28, 12 + 4 * len(overlap)); reasons.append("文本关键词 " + "/".join(overlap[:4]))
-            if notice.get("source") == "FAA TFR" and "USA" in str(launch.get("place") or "").upper():
-                score += 8; reasons.append("FAA 美国航天活动区")
-            candidates.append((score, launch_id, distance, reasons))
-        candidates.sort(reverse=True, key=lambda item: item[0])
-        best = candidates[0][0] if candidates else -1
-        accepted = [item for item in candidates if item[0] >= 58 and item[0] >= best - 5]
-        notice["matched_launch_ids"] = [item[1] for item in accepted]
-        notice["match_confidence"] = "high" if accepted and best >= 78 else "medium" if accepted else "unmatched"
-        notice["match_score"] = best if accepted else None
-        notice["match_reasons"] = accepted[0][3] if accepted else []
-        for score, launch_id, distance, reasons in accepted:
-            by_launch[launch_id].append({"notice_id": notice.get("id"), "score": score,
-                "confidence": "high" if score >= 78 else "medium",
-                "distance_km": round(distance, 1) if distance is not None else None, "reasons": reasons})
+            if distance is None or distance > 6000:
+                continue
+            if distance > 3500 and not strong:
+                continue
+            bearing = None
+            if center:
+                bearing = bearing_deg(float(launch["lat"]), float(launch["lon"]), center[0], center[1])
+            pools[launch_id].append({
+                "notice": notice, "distance": distance, "bearing": bearing,
+                "hazard": bool(HAZARD_TEXT.search(text)), "tight": bool(span and span <= dt.timedelta(hours=8)),
+            })
+
+    scored = []
     for launch in launches:
-        launch["notice_matches"] = sorted(by_launch.get(str(launch.get("id")), []), key=lambda row: -row["score"])
+        launch_id = str(launch.get("id") or "")
+        rows = pools.get(launch_id) or []
+        if not rows:
+            continue
+        corridor = launch_azimuth(launch)
+        if corridor is None:
+            corridor = min(rows, key=lambda row: row["distance"])["bearing"]
+        for row in rows:
+            distance = row["distance"]
+            score, reasons = 40, ["发射时刻落在航警有效期内"]
+            if row["tight"]:
+                score += 12; reasons.append("短时窗航警（发射落区特征）")
+            if distance <= 120:
+                score += 30; reasons.append(f"发射场周边 {distance:.0f} km")
+            elif distance <= 600:
+                score += 26; reasons.append(f"近场 {distance:.0f} km")
+            elif distance <= 1500:
+                score += 22; reasons.append(f"落区 {distance:.0f} km")
+            elif distance <= 2500:
+                score += 14; reasons.append(f"二级落区 {distance:.0f} km")
+            else:
+                score += 6; reasons.append(f"远场落区 {distance:.0f} km")
+            if corridor is not None and row["bearing"] is not None and distance > 120:
+                delta = abs((row["bearing"] - corridor + 180) % 360 - 180)
+                if delta <= 20:
+                    score += 25; reasons.append(f"射向偏差 {delta:.0f}°")
+                elif delta <= 40:
+                    score += 14; reasons.append(f"射向偏差 {delta:.0f}°")
+                elif delta <= 45:
+                    pass
+                else:
+                    score -= 40; reasons.append(f"偏离射向 {delta:.0f}°")
+            if row["hazard"]:
+                score += 8; reasons.append("危险区/航天活动措辞")
+            if row["notice"].get("source") == "FAA TFR" and "USA" in str(launch.get("place") or "").upper():
+                score += 10; reasons.append("FAA 太空行动 TFR")
+            scored.append({
+                "notice": row["notice"], "launch_id": launch_id,
+                "score": score, "distance": distance, "reasons": reasons,
+            })
+
+    by_notice = {}
+    for item in scored:
+        by_notice.setdefault(id(item["notice"]), []).append(item)
+    by_launch = {str(launch.get("id")): [] for launch in launches if launch.get("id")}
+    for items in by_notice.values():
+        items.sort(key=lambda item: (-item["score"], item["distance"]))
+        best = items[0]["score"]
+        accepted = [item for item in items if item["score"] >= 62 and item["score"] >= best - 5]
+        notice = items[0]["notice"]
+        notice["matched_launch_ids"] = [item["launch_id"] for item in accepted]
+        notice["match_confidence"] = "high" if best >= 80 else "medium"
+        notice["match_score"] = best
+        notice["match_reasons"] = items[0]["reasons"]
+        for item in accepted:
+            by_launch[item["launch_id"]].append({
+                "notice_id": notice.get("id"), "score": item["score"],
+                "confidence": "high" if item["score"] >= 80 else "medium",
+                "distance_km": round(item["distance"], 1),
+                "reasons": item["reasons"],
+            })
+    for notice in notices:
+        notice.setdefault("matched_launch_ids", [])
+        notice.setdefault("match_confidence", "unmatched")
+        notice.setdefault("match_score", None)
+        notice.setdefault("match_reasons", [])
+    for launch in launches:
+        rows = sorted(by_launch.get(str(launch.get("id")), []), key=lambda row: -row["score"])
+        launch["notice_matches"] = rows[:MATCH_LIMIT_PER_LAUNCH]
     return launches, notices
 
 
