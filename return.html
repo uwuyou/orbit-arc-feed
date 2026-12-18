@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>载人返回 · 再入与着陆仿真</title>
+<link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
+<link rel="stylesheet" href="./return.css?v=22" />
+<link rel="stylesheet" href="./nav.css?v=1" />
+</head>
+<body>
+<div id="app">
+  <div id="cesiumContainer"></div>
+  <div class="rt-plasma"></div>
+
+  <header class="rt-top">
+    <div class="rt-brand">
+      <span class="rt-kicker">CREW RETURN · REENTRY</span>
+      <h1 id="rtTitle">载人返回</h1>
+      <p id="rtSite">着陆场 —</p>
+    </div>
+    <nav class="site-nav" aria-label="板块导航">
+      <a href="./index.html">总览</a>
+      <a href="./launch.html">发射仿真</a>
+      <a href="./transit.html">凌日凌月</a>
+      <a href="./return.html" class="active">载人返回</a>
+    </nav>
+    <div class="rt-clock">
+      <span class="rt-kicker">MISSION ELAPSED TIME</span>
+      <strong id="rtMet">T−00:00:00</strong>
+      <span id="rtClock" class="rt-local">—</span>
+    </div>
+    <a class="rt-back" href="./index.html">← 任务总览</a>
+  </header>
+
+  <aside class="rt-panel rt-left">
+    <div class="rt-panel-head"><span>REENTRY TELEMETRY</span><b>返回遥测</b></div>
+    <div class="rt-metrics">
+      <div><span>高度 ALT</span><b id="rtAlt">0.0</b><i>km</i></div>
+      <div><span>速度 VEL</span><b id="rtVel">0</b><i>m/s</i></div>
+      <div><span>马赫 MACH</span><b id="rtMach">0.0</b><i>M</i></div>
+      <div><span>过载 G</span><b id="rtG">1.0</b><i>g</i></div>
+      <div><span>剩余航程 RANGE</span><b id="rtDist">0</b><i>km</i></div>
+      <div><span>阶段 PHASE</span><b id="rtPhase" class="rt-phase">待再入</b></div>
+    </div>
+    <div class="rt-panel-head"><span>SEQUENCE</span><b>返回时序</b></div>
+    <ol class="rt-events" id="rtEvents"></ol>
+  </aside>
+
+  <aside class="rt-panel rt-right">
+    <div class="rt-panel-head"><span>LANDING SITE</span><b>着陆场</b></div>
+    <div class="rt-site-info">
+      <div><span>型号</span><b id="rtCraft">—</b></div>
+      <div><span>着陆场</span><b id="rtSiteName">—</b></div>
+      <div><span>着陆时刻</span><b id="rtLandTime">—</b></div>
+      <div><span>坐标</span><b id="rtCoord">—</b></div>
+      <div><span>再入航程</span><b id="rtTrack">—</b></div>
+    </div>
+    <p class="rt-note" id="rtNote">
+      轨道段按真实轨道面推算（倾角 41.5°、388 km、周期 92.3 min）：南印度洋 → 太平洋 → 南大西洋制动点火 → 中东 → 中亚 → 新疆 → 东风着陆场；再入段沿大圆航线插值，锚点为 145 km 推进舱分离、100 km 再入界面、80 km 黑障、40 km 恢复通信、10 km 开伞、6 km 大底分离、1 km 触地。地图上的「火流星可见范围」取火流星段各时刻可见圆（按高度换算视线仰角 ≥ 8°）的并集，外形为两端圆头的胶囊形；内层虚线为仰角 ≥ 20° 的最佳观测区。火流星是返回舱自身再入加热发光，与太阳照射无关。
+    </p>
+    <div class="rt-cam">
+      <button id="rtCamFollow" class="active">跟随返回舱</button>
+      <button id="rtCamSite">视角切到落点</button>
+    </div>
+    <div class="rt-cam">
+      <button id="rtBandToggle" class="active">火流星可见范围</button>
+    </div>
+  </aside>
+
+  <div class="rt-banner" id="rtBanner" hidden><b>TOUCHDOWN</b><span>返回舱已着陆</span></div>
+
+  <div class="rt-bottom">
+    <button id="rtPlay" class="rt-play">▶ 播放返回</button>
+    <div class="rt-speed" id="rtSpeedGroup">
+      <button data-speed="1" class="active">1×</button>
+      <button data-speed="2">2×</button>
+      <button data-speed="4">4×</button>
+      <button data-speed="8">8×</button>
+    </div>
+    <input type="range" id="rtScrub" min="-5700" max="2928" step="1" value="-5700" />
+    <span id="rtTimeLabel" class="rt-time">T−95:00</span>
+  </div>
+</div>
+<script>
+  window.CESIUM_BASE_URL = './vendor/cesium/';
+  window.CESIUM_ION_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6InBjQzd5dm9CMGVHX0xEdG0iLCJqdGkiOiJhMWExZjllZi0yNzM1LTQ3ODAtYWJmMS00YzMxODZkOWJjNTUiLCJpZCI6NDg0OTM1LCJzdWIiOiJ1d3V5b3UiLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoiZWFydGgzZCIsImlhdCI6MTc4ODk1MzIyNH0.Ibr514GpPiUQ2ldGOm1-ks7pBxqetO8FZYCUKn-_3Qk';
+</script>
+<script src="./vendor/cesium/Cesium.js"></script>
+<script type="module" src="./src/return-view.js?v=25"></script>
+</body>
+</html>

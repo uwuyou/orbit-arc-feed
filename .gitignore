@@ -1,0 +1,7 @@
+# 用户上传的原始素材，不进仓库
+.uploads/
+# 部署产物与本地缓存
+.trae-html-share-packages/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>全球发射场 · 任务总览 | Global Launch Sites &amp; Missions</title>
+<link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
+<link rel="stylesheet" href="./home.css?v=6" />
+<link rel="stylesheet" href="./nav.css?v=1" />
+</head>
+<body>
+<div id="app">
+  <div id="globe"></div>
+  <div class="home-vignette"></div>
+  <div class="home-grain"></div>
+
+  <header class="home-top">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M24 4c5.6 5.7 8.2 12.6 8.2 20.3 0 5.3-1.4 10.2-4 14.4l-4.2 5.3-4.2-5.3c-2.6-4.2-4-9.1-4-14.4C15.8 16.6 18.4 9.7 24 4Z" />
+          <path d="M15.6 27.6 8 33.2l2.6 7 6.6-4M32.4 27.6 40 33.2l-2.6 7-6.6-4" />
+          <circle cx="24" cy="19" r="3.4" />
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>全球发射场 · 任务总览</h1>
+        <p>GLOBAL LAUNCH SITES <em>／</em> LL2 MISSION LIBRARY</p>
+      </div>
+    </div>
+
+    <nav class="site-nav" aria-label="板块导航">
+      <a href="./index.html" class="active">总览</a>
+      <a href="./launch.html">发射仿真</a>
+      <a href="./transit.html">凌日凌月</a>
+      <a href="./return.html">载人返回</a>
+    </nav>
+
+    <button class="home-cta" id="btnDemo">进入默认发射仿真 <small>WENCHANG DEMO</small></button>
+  </header>
+
+  <section class="home-sites" id="sitePanel">
+    <div class="hp-head">
+      <span class="hp-kicker">LAUNCH SITES</span>
+      <b class="hp-title">全球发射场</b>
+      <button class="hp-collapse" id="btnSiteCollapse" aria-expanded="true" title="折叠发射场列表">
+        <svg viewBox="0 0 24 24"><path d="M7 15l5-5 5 5M7 20l5-5 5 5"/></svg>
+      </button>
+    </div>
+    <div class="hp-body" id="siteBody">
+      <p class="hp-sub" id="siteSub">选择一个发射场，查看该场区的任务</p>
+      <ul class="site-list" id="siteList"></ul>
+    </div>
+  </section>
+
+  <section class="home-missions" id="missionPanel">
+    <div class="hp-head">
+      <span class="hp-kicker">MISSIONS · LL2 / FAA</span>
+      <b class="hp-title">发射任务</b>
+      <button class="hp-refresh" id="btnRefresh" title="刷新任务库" aria-label="刷新任务库">
+        <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>
+      </button>
+      <button class="hp-collapse" id="btnMissionCollapse2" aria-expanded="true" title="折叠任务列表">
+        <svg viewBox="0 0 24 24"><path d="M7 15l5-5 5 5M7 20l5-5 5 5"/></svg>
+      </button>
+    </div>
+    <div class="hp-body" id="missionBody">
+      <div class="home-filters" id="homeFilters">
+        <button data-scope="upcoming" class="active">即将发射</button>
+        <button data-scope="previous">历史任务</button>
+        <span class="filter-divider"></span>
+        <button data-filter="all" class="active">全部</button>
+        <button data-filter="crewed">载人</button>
+        <button data-filter="twilight">火箭云</button>
+      </div>
+      <p class="hp-source" id="missionSource">正在接入 LL2 任务库…</p>
+      <ul class="mission-list" id="missionList">
+        <li class="mission-empty">正在接入 LL2 任务库…</li>
+      </ul>
+      <p class="hp-note" id="missionNote">数据：The Space Devs Launch Library 2。</p>
+    </div>
+  </section>
+
+  <section class="mission-detail" id="missionDetail" hidden>
+    <button class="md-close" id="mdClose" aria-label="关闭任务详情">✕</button>
+    <span class="hp-kicker" id="mdKicker">MISSION</span>
+    <b class="md-name" id="mdName">—</b>
+    <div class="md-meta" id="mdMeta"></div>
+    <div class="md-badges" id="mdBadges"></div>
+    <div class="md-actions">
+      <a class="md-btn primary" id="mdLaunch" href="./launch.html">
+        <span>发射仿真</span><small>LAUNCH SIM</small>
+      </a>
+      <a class="md-btn" id="mdTransit" href="./transit.html">
+        <span>凌日凌月</span><small>TRANSIT</small>
+      </a>
+      <a class="md-btn" id="mdReturn" href="./return.html">
+        <span>载人返回</span><small>REENTRY</small>
+      </a>
+    </div>
+    <p class="md-notam" id="mdNotam" hidden></p>
+    <p class="md-hint" id="mdHint">选择任务后进入对应独立板块。</p>
+  </section>
+
+  <div class="home-legend">
+    <span><i class="lg-site"></i>发射场</span>
+    <span><i class="lg-next"></i>即将发射</span>
+    <span><i class="lg-hist"></i>历史任务</span>
+    <span class="lg-notam-item" hidden><i class="lg-notam"></i>任务航警 · 点击看任务</span>
+    <span class="lg-notam-item2" hidden><i class="lg-notam-grey"></i>其他航警范围 / 点状通告</span>
+  </div>
+
+  <button class="home-notam-tab" id="btnNotamPaste" title="粘贴航警 NOTAM 原文并绘制">航警录入</button>
+  <div class="notam-paste" id="notamPaste" hidden>
+    <div class="np-head">
+      <b>粘贴航警</b>
+      <button class="np-close" id="npClose" aria-label="关闭">✕</button>
+    </div>
+    <textarea id="npText" spellcheck="false" placeholder="A6507/26 NOTAMN&#10;Q)ZLHW/QRDCA/IV/BO/W/000/999/3759N10744E012&#10;E) A TEMPORARY DANGER AREA ESTABLISHED BOUNDED BY:&#10;N380200E1072900-N380800E1075600-N375700E1080000-N375100E1073300"></textarea>
+    <p class="np-msg" id="npMsg">支持 N380200E1072900 与 3802N10729E 两种写法，仅存本机</p>
+    <div class="np-foot">
+      <button id="npClear">清空已绘</button>
+      <button class="primary" id="npDraw">绘制</button>
+    </div>
+  </div>
+
+  <div class="home-loading" id="homeLoading">
+    <div class="hl-inner">
+      <div class="hl-mark">
+        <svg viewBox="0 0 64 64"><path d="M32 6c7.3 7.5 10.7 16.5 10.7 26.5 0 6.9-1.8 13.3-5.2 18.8L32 58l-5.5-6.7c-3.4-5.5-5.2-11.9-5.2-18.8C21.3 22.5 24.7 13.5 32 6Z"/><circle cx="32" cy="25" r="4"/></svg>
+      </div>
+      <h2>正在建立全球发射场视图</h2>
+      <p>BUILDING GLOBAL LAUNCH OVERVIEW</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  window.CESIUM_BASE_URL = './vendor/cesium/';
+  window.CESIUM_ION_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6InBjQzd5dm9CMGVHX0xEdG0iLCJqdGkiOiJhMWExZjllZi0yNzM1LTQ3ODAtYWJmMS00YzMxODZkOWJjNTUiLCJpZCI6NDg0OTM1LCJzdWIiOiJ1d3V5b3UiLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoiZWFydGgzZCIsImlhdCI6MTc4ODk1MzIyNH0.Ibr514GpPiUQ2ldGOm1-ks7pBxqetO8FZYCUKn-_3Qk';
+</script>
+<script src="./vendor/cesium/Cesium.js"></script>
+<script type="module" src="./src/home.js?v=17"></script>
+</body>
+</html>

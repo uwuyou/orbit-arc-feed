@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>凌日凌月 · 机位穿越仿真 | Transit</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #04070b; color: #e7eef4;
+    font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    display: grid; place-items: center; }
+  .box { text-align: center; }
+  .kicker { font-family: ui-monospace, Menlo, monospace; font-size: 9px; letter-spacing: 0.22em; color: #536571; }
+  h1 { margin: 10px 0 8px; font-size: 17px; font-weight: 400; letter-spacing: 0.2em; }
+  p { margin: 0 0 16px; font-size: 11px; color: #7c93a2; }
+  a { color: #ffb25a; font-family: ui-monospace, Menlo, monospace; font-size: 10px; letter-spacing: 0.1em; }
+</style>
+</head>
+<body>
+<div class="box">
+  <span class="kicker">SOLAR / LUNAR TRANSIT</span>
+  <h1>正在进入凌日凌月板块</h1>
+  <p>火箭穿过日面 / 月面的机位带与穿越模拟</p>
+  <a id="go" href="./launch.html?view=transit">若未自动跳转，点此进入 →</a>
+</div>
+<script>
+  var q = new URLSearchParams(location.search);
+  q.set("view", "transit");
+  var url = "./launch.html?" + q.toString();
+  document.getElementById("go").href = url;
+  location.replace(url);
+</script>
+</body>
+</html>

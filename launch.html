@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>发射仿真 · 重型运载火箭 | Launch Simulation</title>
+<link rel="stylesheet" href="./vendor/cesium/Widgets/widgets.css" />
+<link rel="stylesheet" href="./styles.css?v=26" />
+<link rel="stylesheet" href="./nav.css?v=1" />
+</head>
+<body>
+<div id="app">
+  <canvas id="skyCanvas"></canvas>
+  <div id="cesiumContainer"></div>
+  <div class="screen-grain"></div>
+  <div class="screen-vignette"></div>
+  <div class="scanline"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M24 4c5.6 5.7 8.2 12.6 8.2 20.3 0 5.3-1.4 10.2-4 14.4l-4.2 5.3-4.2-5.3c-2.6-4.2-4-9.1-4-14.4C15.8 16.6 18.4 9.7 24 4Z" />
+          <path d="M15.6 27.6 8 33.2l2.6 7 6.6-4M32.4 27.6 40 33.2l-2.6 7-6.6-4" />
+          <circle cx="24" cy="19" r="3.4" />
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1 id="brandTitle">文昌 · 重型运载火箭</h1>
+        <p id="brandSub">WENCHANG LAUNCH SIMULATION <em>／</em> CZ-5 CLASS</p>
+      </div>
+    </div>
+
+    <div class="top-metrics">
+      <div class="top-metric mission-clock">
+        <span class="tm-label">MISSION ELAPSED TIME</span>
+        <strong id="metTop">T−00:00:10</strong>
+      </div>
+      <div class="top-divider"></div>
+      <div class="top-metric">
+        <span class="tm-label" id="localLabel">LOCAL TIME · CST</span>
+        <strong id="localTime">18:04:00</strong>
+      </div>
+      <div class="top-divider"></div>
+      <div class="top-metric">
+        <span class="tm-label">SUN ELEVATION</span>
+        <strong id="sunElev">−0.6°</strong>
+      </div>
+    </div>
+
+    <div class="top-right">
+      <nav class="site-nav" aria-label="板块导航">
+        <a href="./index.html">总览</a>
+        <a href="./launch.html" class="active">发射仿真</a>
+        <a href="./transit.html">凌日凌月</a>
+        <a href="./return.html">载人返回</a>
+      </nav>
+      <div class="sun-state" id="sunState">
+        <span class="dot"></span>
+        <div>
+          <b id="lightState">暮光</b>
+          <small>TERRESTRIAL LIGHT</small>
+        </div>
+      </div>
+      <button class="icon-btn" id="btnAbout" title="关于本仿真" aria-label="关于本仿真">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.2"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <aside class="panel panel-left" id="panelLeft">
+    <div class="panel-head">
+      <span class="panel-kicker">FLIGHT TELEMETRY</span>
+      <span class="panel-title">飞行遥测</span>
+      <span class="live-tag" id="liveTag">STANDBY</span>
+      <button class="panel-collapse" id="btnLeftCollapse" aria-expanded="true" aria-controls="panelLeft" title="折叠面板" aria-label="折叠飞行遥测面板">
+        <svg viewBox="0 0 24 24"><path d="M7 15l5-5 5 5M7 20l5-5 5 5"/></svg>
+      </button>
+    </div>
+
+    <div class="primary-metrics">
+      <div class="metric">
+        <span class="m-label">高度 ALTITUDE</span>
+        <span class="m-value"><b id="mAlt">0.00</b><i>km</i></span>
+      </div>
+      <div class="metric">
+        <span class="m-label">速度 VELOCITY</span>
+        <span class="m-value"><b id="mVel">0</b><i>m/s</i></span>
+      </div>
+      <div class="metric">
+        <span class="m-label">航程 DOWNRANGE</span>
+        <span class="m-value"><b id="mRange">0.0</b><i>km</i></span>
+      </div>
+      <div class="metric">
+        <span class="m-label">马赫 MACH</span>
+        <span class="m-value"><b id="mMach">0.00</b><i>M</i></span>
+      </div>
+    </div>
+
+    <div class="secondary-metrics">
+      <div><span>俯仰角</span><b id="mPitch">0.0°</b></div>
+      <div><span>动压</span><b id="mQ">0.0 kPa</b></div>
+      <div><span>过载</span><b id="mG">1.0 g</b></div>
+      <div><span>推力</span><b id="mThrust">0 kN</b></div>
+    </div>
+
+    <div class="prop-block">
+      <div class="prop-head">
+        <span>推进剂余量</span><b id="propText">100%</b>
+      </div>
+      <div class="prop-bar"><i id="propBar1"></i><i id="propBar2"></i></div>
+      <div class="prop-legend"><span>S1＋助推</span><span>S2</span></div>
+    </div>
+
+    <div class="phase-head">
+      <span>任务阶段</span><span>SEQUENCE</span>
+    </div>
+    <ol class="phase-list" id="phaseList"></ol>
+  </aside>
+
+  <aside class="panel panel-right" id="panelRight">
+    <div class="panel-head">
+      <span class="panel-kicker">REAL MISSION · LL2 / FAA</span>
+      <span class="panel-title">真实任务</span>
+      <button class="mission-collapse" id="btnMissionCollapse" aria-expanded="true" aria-controls="missionList" title="折叠任务列表" aria-label="折叠任务列表">
+        <svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>
+      </button>
+      <button class="panel-collapse" id="btnRightCollapse" aria-expanded="true" aria-controls="panelRight" title="折叠面板" aria-label="折叠右侧面板">
+        <svg viewBox="0 0 24 24"><path d="M7 15l5-5 5 5M7 20l5-5 5 5"/></svg>
+      </button>
+    </div>
+    <section class="mission-block" id="missionBlock">
+      <div class="mission-toolbar">
+        <span class="mission-source" id="missionSource">连接中…</span>
+        <button class="mission-refresh" id="btnMissionRefresh" title="刷新任务库" aria-label="刷新任务库">
+          <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>
+        </button>
+      </div>
+      <div class="mission-filters" id="missionFilters">
+        <button data-scope="upcoming" class="active">即将发射</button>
+        <button data-scope="previous">历史任务</button>
+        <button data-filter="all" class="active">全部</button>
+      <button data-filter="crewed">载人</button>
+        <button data-filter="faa">FAA</button>
+        <button data-filter="twilight">火箭云</button>
+      </div>
+      <ul class="mission-list" id="missionList">
+        <li class="mission-empty">正在接入 LL2 任务库…</li>
+      </ul>
+      <p class="mission-note" id="missionNote">数据：The Space Devs Launch Library 2；FAA 标签按美国商业发射许可范围标注。</p>
+    </section>
+
+    <div class="panel-head">
+      <span class="panel-kicker">RANGE / NOTAM</span>
+      <span class="panel-title">航区与射向</span>
+    </div>
+    <div class="sun-details range-details">
+      <div><span>射向方位</span><b id="notamAz">—</b></div>
+      <div><span>轨道倾角</span><b id="notamInc">—</b></div>
+      <div><span>一级落区</span><b id="notamRange">—</b></div>
+      <div><span>航区延伸</span><b id="notamCorridor">—</b></div>
+      <div><span>禁航时段</span><b id="notamWindow">—</b></div>
+      <div><span>航警编号</span><b id="notamCode">—</b></div>
+    </div>
+    <p class="mission-note" id="notamNote">按轨道与发射场推算航区。</p>
+    <div class="feed-block" id="feedBlock" hidden>
+      <div class="feed-head">
+        <span class="panel-kicker">LIVE NOTAM / TFR / MSI</span>
+        <span class="panel-title">真实航警</span>
+        <small id="feedStamp"></small>
+      </div>
+      <ul class="feed-list" id="feedList"></ul>
+    </div>
+
+    <div class="panel-head time-head">
+      <span class="panel-kicker">SOLAR GEOMETRY</span>
+      <span class="panel-title">时间与光</span>
+    </div>
+    <div class="time-readout">
+      <div>
+        <span>发射时刻 · 当地</span>
+        <b id="launchClock">—</b>
+        <small id="launchTz">—</small>
+      </div>
+      <div>
+        <span>当前时刻</span>
+        <b id="simClock">—</b>
+        <small>随任务时钟推进</small>
+      </div>
+    </div>
+    <div class="preset-row" id="presetRow">
+      <button data-preset="dawn">拂晓</button>
+      <button data-preset="day">白昼</button>
+      <button data-preset="golden">金色时刻</button>
+      <button data-preset="dusk" class="active">暮光</button>
+      <button data-preset="night">夜间</button>
+    </div>
+    <div class="slider-row">
+      <span>00:00</span>
+      <input type="range" id="timeSlider" min="0" max="24" step="0.02" value="18.0667" />
+      <span>24:00</span>
+    </div>
+    <div class="sun-details">
+      <div><span>方位角</span><b id="sunAz">—</b></div>
+      <div><span>太阳高度角</span><b id="sunAlt">—</b></div>
+      <div><span>箭体受光</span><b id="shadowHeight">—</b></div>
+      <div><span>火箭云</span><b id="cloudCondition">—</b></div>
+      <div><span>云量</span><b id="wxCloud">—</b></div>
+      <div><span>能见度</span><b id="wxVis">—</b></div>
+      <div><span>地面风</span><b id="wxWind">—</b></div>
+      <div><span>气温 / 湿度</span><b id="wxTemp">—</b></div>
+    </div>
+    <p class="mission-note" id="wxSource">天气 · 连接中…</p>
+    <div class="slider-row exposure-row">
+      <span>曝光</span>
+      <input type="range" id="exposureSlider" min="0.6" max="2.2" step="0.01" value="1.25" />
+      <span id="exposureText">1.25×</span>
+    </div>
+
+    <div class="panel-head">
+      <span class="panel-kicker">CAMERA / OPTICS</span>
+      <span class="panel-title">视角</span>
+    </div>
+    <div class="cam-grid" id="camGrid">
+      <button class="cam-btn" data-cam="tower">
+        <svg viewBox="0 0 24 24"><path d="M8 21V6l4-3 4 3v15M5 21h14M8 11h8M8 16h8"/></svg>
+        <span>塔架</span><small>TOWER</small>
+      </button>
+      <button class="cam-btn" data-cam="track">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="1.4"/></svg>
+        <span>跟踪</span><small>TRACK</small>
+      </button>
+      <button class="cam-btn" data-cam="chase">
+        <svg viewBox="0 0 24 24"><path d="M4 17 12 4l8 13M7 17h10M12 9v8"/></svg>
+        <span>伴飞</span><small>CHASE</small>
+      </button>
+      <button class="cam-btn" data-cam="onboard">
+        <svg viewBox="0 0 24 24"><path d="M12 3v10M8 13l4 4 4-4"/><circle cx="12" cy="19" r="2"/></svg>
+        <span>箭载</span><small>ONBOARD</small>
+      </button>
+      <button class="cam-btn" data-cam="free">
+        <svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/><circle cx="12" cy="12" r="8"/></svg>
+        <span>自由</span><small>ORBIT</small>
+      </button>
+      <button class="cam-btn auto" id="btnAutoCam" data-cam="auto">
+        <svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M4.2 7.5 6.8 9M17.2 15l2.6 1.5M4.2 16.5 6.8 15M17.2 9l2.6-1.5"/><circle cx="12" cy="12" r="4"/></svg>
+        <span>导演</span><small>AUTO</small>
+      </button>
+    </div>
+
+    <div class="toggle-list">
+      <button class="toggle" id="toggleTrail" aria-pressed="true">
+        <span class="tg-ind"></span><span>尾迹云 / PLUME TRAIL</span>
+      </button>
+      <button class="toggle" id="toggleSmoke" aria-pressed="true">
+        <span class="tg-ind"></span><span>地面蒸汽 / DELUGE STEAM</span>
+      </button>
+      <button class="toggle" id="toggleGrid" aria-pressed="false">
+        <span class="tg-ind"></span><span>参考网格 / SITE GRID</span>
+      </button>
+      <button class="toggle" id="toggleClouds" aria-pressed="true">
+        <span class="tg-ind"></span><span>真实云层 / CLOUD LAYERS</span>
+      </button>
+      <button class="toggle" id="toggleVoice" aria-pressed="true">
+        <span class="tg-ind"></span><span>语音播报 / VOICE COUNTDOWN</span>
+      </button>
+    </div>
+    <p class="mission-note">点击地图任意位置设为观测点，或手动输入经纬度；切换 24–1200mm 焦段，从该处观看真实弹道。</p>
+    <button class="obs-open" id="btnObsOpen">手动输入机位经纬度</button>
+  </aside>
+
+  <div class="obs-card" id="obsCard" hidden>
+    <span class="panel-kicker">OBSERVER CAMERA</span>
+    <b id="obsTitle">观测点 · 未设置</b>
+    <span id="obsMeta">点击地图或输入经纬度设置机位</span>
+    <form class="obs-coord" id="obsCoord">
+      <label><span>经度 LON</span><input id="obsLon" type="number" step="0.0001" min="-180" max="180" inputmode="decimal" placeholder="110.9512" required /></label>
+      <label><span>纬度 LAT</span><input id="obsLat" type="number" step="0.0001" min="-85" max="85" inputmode="decimal" placeholder="19.6143" required /></label>
+      <button type="submit">定位</button>
+    </form>
+    <div class="lens-row" id="lensRow">
+      <button data-mm="24">24</button>
+      <button data-mm="50" class="active">50</button>
+      <button data-mm="135">135</button>
+      <button data-mm="300">300</button>
+      <button data-mm="600">600</button>
+      <button data-mm="1200">1200</button>
+    </div>
+    <div class="obs-actions">
+      <button id="btnImmersive">沉浸观看</button>
+    </div>
+  </div>
+
+  <div class="transit-card" id="transitCard" hidden>
+    <div class="tc-head">
+      <div>
+        <span class="panel-kicker">TRANSIT SIMULATOR</span>
+        <b id="transitTitle">太阳凌日 · 机位模拟</b>
+      </div>
+      <button class="tc-export" id="transitExport" title="导出凌日/凌月机位带 KML" aria-label="导出凌日凌月机位带 KML">导出 KML</button>
+      <button class="tc-close" id="transitClose" aria-label="关闭模拟窗口">✕</button>
+    </div>
+    <canvas id="transitCanvas" width="720" height="420"></canvas>
+    <div class="tc-info" id="transitInfo">点击机位带上的任意一点开始模拟</div>
+    <div class="tc-lens">
+      <span>焦段 <b id="transitMm">600</b> mm</span>
+      <input type="range" id="transitZoom" min="100" max="2400" step="50" value="600" />
+    </div>
+  </div>
+
+  <section class="transit-section" id="transitSection" hidden>
+    <span class="panel-kicker">SOLAR / LUNAR TRANSIT</span>
+    <div class="ts-head"><b>凌日凌月</b><span class="ts-tag" id="tsMission">—</span></div>
+    <p class="ts-note" id="tsNote">地图上的机位带，是能拍到火箭从日面 / 月面前穿过的地面区域。</p>
+    <div class="ts-kinds" id="tsKinds">
+      <button data-tk="sun" class="active">太阳凌日</button>
+      <button data-tk="moon">月球凌月</button>
+    </div>
+    <div class="ts-actions">
+      <button id="tsBest">定位最佳机位</button>
+      <button id="tsPlay">播放穿越</button>
+    </div>
+    <p class="ts-meta" id="tsMeta">选择机位带上的任意一点可切换机位。</p>
+  </section>
+
+  <div class="profile-card" id="profileCard" hidden>
+    <div class="pc-head">
+      <span class="panel-kicker">SIGHTLINE / TERRAIN PROFILE</span>
+      <b>观测剖面 · 地形遮挡</b>
+      <span class="pc-status" id="profileStatus">等待地形采样…</span>
+    </div>
+    <canvas id="profileCanvas" width="392" height="176"></canvas>
+    <div class="pc-legend">
+      <span><i class="lg lg-terrain"></i>地形剖面</span>
+      <span><i class="lg lg-traj"></i>弹道投影</span>
+      <span><i class="lg lg-los"></i>当前视线</span>
+    </div>
+    <div class="pc-meta">
+      <div><span>视线仰角</span><b id="pcElev">—</b></div>
+      <div><span>地形遮挡角</span><b id="pcTerrain">—</b></div>
+      <div><span>遮挡结束</span><b id="pcClear">—</b></div>
+    </div>
+  </div>
+
+  <div class="immersive-hud" id="immersiveHud">
+    <span class="panel-kicker">IMMERSIVE VIEW</span>
+    <b id="immTitle">—</b>
+    <span id="immMeta">观测点</span>
+    <strong id="immMet">T−00:00:10</strong>
+    <button id="btnExitImmersive">退出沉浸 · ESC</button>
+  </div>
+
+  <div class="event-banner" id="eventBanner">
+    <span class="eb-line"></span>
+    <div>
+      <b id="ebTitle">助推器分离</b>
+      <small id="ebSub">BOOSTER SEPARATION</small>
+    </div>
+    <span class="eb-line"></span>
+  </div>
+
+  <footer class="bottombar">
+    <div class="mission-state">
+      <span class="ms-kicker">MISSION CONTROL</span>
+      <span class="ms-title" id="missionState">待发 · TERMINAL COUNT</span>
+    </div>
+
+    <div class="timeline">
+      <div class="tl-track" id="tlTrack">
+        <div class="tl-ticks" id="tlTicks"></div>
+        <div class="tl-progress" id="tlProgress"></div>
+        <div class="tl-head" id="tlHead"></div>
+        <input type="range" id="scrub" min="-10" max="620" step="0.1" value="-10" aria-label="任务时间轴" />
+      </div>
+      <div class="tl-meta">
+        <span id="tlStart">T−10</span>
+        <span class="tl-current" id="tlCurrent">T−00:00:10</span>
+        <span id="tlEnd">T+10:20</span>
+      </div>
+    </div>
+
+    <div class="action-cluster">
+      <div class="speed-group" id="speedGroup">
+        <button data-speed="1" class="active">1×</button>
+        <button data-speed="2">2×</button>
+        <button data-speed="4">4×</button>
+      </div>
+      <button class="launch-btn" id="btnLaunch">
+        <span class="lb-glow"></span>
+        <span class="lb-icon">
+          <svg viewBox="0 0 24 24"><path d="M12 20V5M7 10l5-5 5 5"/></svg>
+        </span>
+        <span class="lb-text"><b>点火</b><small>LIFTOFF</small></span>
+      </button>
+      <button class="reset-btn" id="btnReset" title="重置任务">
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5"/></svg>
+      </button>
+    </div>
+  </footer>
+
+  <div class="loading" id="loading">
+    <div class="loading-inner">
+      <div class="loading-mark">
+        <svg viewBox="0 0 64 64"><path d="M32 6c7.3 7.5 10.7 16.5 10.7 26.5 0 6.9-1.8 13.3-5.2 18.8L32 58l-5.5-6.7c-3.4-5.5-5.2-11.9-5.2-18.8C21.3 22.5 24.7 13.5 32 6Z"/><circle cx="32" cy="25" r="4"/></svg>
+      </div>
+      <h2>正在建立文昌发射场</h2>
+      <p>BUILDING WENCHANG LAUNCH COMPLEX</p>
+      <div class="loading-bar"><i id="loadBar"></i></div>
+      <ul class="loading-steps" id="loadSteps">
+        <li data-step="terrain">地形与地球表面 <em>TERRAIN</em></li>
+        <li data-step="imagery">Sentinel-2 卫星影像 <em>IMAGERY</em></li>
+        <li data-step="models">发射塔与运载火箭模型 <em>MODELS</em></li>
+        <li data-step="sky">大气散射天空 <em>ATMOSPHERE</em></li>
+      </ul>
+      <small class="loading-hint">使用 Cesium World Terrain · Cesium ion 影像 · CesiumJS</small>
+    </div>
+  </div>
+
+  <div class="about-modal" id="aboutModal" hidden>
+    <div class="about-card">
+      <button class="icon-btn about-close" id="btnAboutClose">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+      <span class="panel-kicker">ABOUT THIS SIMULATION</span>
+      <h2>文昌发射场 · 实时三维仿真</h2>
+      <p>默认场景以海南文昌航天发射场为原型，并在右侧「真实任务」面板接入 Launch Library 2 的实时发射任务；选中任务后按该任务发射场经纬度、时区与地形高程重建场区场景，并以程序化方式搭建发射塔、勤务塔、导流槽、加注设施及两级半构型运载火箭。</p>
+      <ul>
+        <li><b>真实大气</b>：GPU 单次散射光线步进，含瑞利／米氏散射、太阳高度角、地球阴影与星际背景。</li>
+        <li><b>火箭云光照</b>：尾迹粒子逐帧判断是否处于地球阴影，再现暮光时分“高空被照亮、低空沉入阴影”的火箭云摄影效果。</li>
+        <li><b>推进剂配色</b>：尾焰与尾迹按任务构型的推进剂（液氧煤油／液氢液氧／液氧甲烷／肼类／固体）着色，并随高度向真空膨胀色过渡。</li>
+        <li><b>火箭云</b>：历史任务覆盖近一年，可按发射时刻太阳高度角 −18°～−2° 筛选；满足暮光窗口时，地图会绘制随弹道移动的可见范围。</li>
+        <li><b>目标轨道</b>：入轨后按任务轨道类型绘制轨道环（近地／太阳同步／极地／中地球／地球同步／GTO／高椭圆等），并标注高度与倾角。</li>
+        <li><b>发射流程</b>：倒计时、点火、起飞、程序转弯、最大动压、助推分离、一二级分离、整流罩抛罩、入轨。</li>
+      </ul>
+      <p class="about-note">数据源：The Space Devs Launch Library 2（任务／发射场）· FAA 美国商业发射许可范围标记 · Cesium World Terrain 与 Cesium ion Sentinel-2 cloudless（EOX 数据）· CesiumJS。选中任务后会切换为该型号家族的构型（猎鹰9号／猎鹰重型／电子号／长征五号／宇宙神5号／阿丽亚娜6号／联盟号等），箭体尺寸、助推器数量与涂装按公开资料近似还原，仍为程序化模型，非厂商官方 CAD 数据。</p>
+    </div>
+  </div>
+</div>
+
+<script>
+  window.CESIUM_BASE_URL = './vendor/cesium/';
+  // Cesium ion 访问令牌：启用 Cesium World Terrain 流式地形。
+  // 留空则回退为 Cesium 内置椭球地形（无需外部地形瓦片，秒开）。
+  window.CESIUM_ION_TOKEN = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJub25jZSI6InBjQzd5dm9CMGVHX0xEdG0iLCJqdGkiOiJhMWExZjllZi0yNzM1LTQ3ODAtYWJmMS00YzMxODZkOWJjNTUiLCJpZCI6NDg0OTM1LCJzdWIiOiJ1d3V5b3UiLCJpc3MiOiJodHRwczovL2FwaS5jZXNpdW0uY29tIiwiYXVkIjoiZWFydGgzZCIsImlhdCI6MTc4ODk1MzIyNH0.Ibr514GpPiUQ2ldGOm1-ks7pBxqetO8FZYCUKn-_3Qk';
+</script>
+<script src="./vendor/cesium/Cesium.js"></script>
+<script type="module" src="./src/main.js?v=18"></script>
+</body>
+</html>

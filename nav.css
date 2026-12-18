@@ -1,0 +1,26 @@
+/* 全站板块导航：总览 / 发射仿真 / 凌日凌月 / 载人返回 */
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(150, 185, 205, 0.16);
+  background: rgba(6, 12, 18, 0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  flex: 0 0 auto;
+}
+.site-nav a {
+  padding: 6px 10px;
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(190, 210, 225, 0.62);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: 3px;
+  transition: color 0.18s ease, background 0.18s ease;
+}
+.site-nav a:hover { color: #ffcf9a; background: rgba(255, 178, 90, 0.08); }
+.site-nav a.active { color: #170d02; background: #ffb25a; }
+.site-nav a.active:hover { color: #170d02; }

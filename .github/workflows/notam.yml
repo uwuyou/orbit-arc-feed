@@ -1,0 +1,43 @@
+name: Refresh launch NOTAM feed
+
+on:
+  schedule:
+    # 每小时第 17 分抓一次；中国发射航警通常起飞前十几小时发布
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: notam-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install --quiet requests
+
+      - name: Collect NOTAMs
+        run: python tools/rocket_notam_collector.py
+
+      - name: Commit refreshed feed
+        run: |
+          if git diff --quiet -- data/rocket_feed.json; then
+            echo "feed unchanged, nothing to commit"
+            exit 0
+          fi
+          git config user.name "notam-feed-bot"
+          git config user.email "notam-feed-bot@users.noreply.github.com"
+          git add data/rocket_feed.json
+          git commit -m "data: refresh launch NOTAM feed $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push
