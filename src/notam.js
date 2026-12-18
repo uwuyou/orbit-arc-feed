@@ -441,7 +441,8 @@ export async function resolveNotamMatch(mission) {
  * 预匹配，原子化写入 data/rocket_feed.json。线上优先读 GitHub Actions 每小时
  * 刷新的那一份，读不到再退回部署包里自带的快照。 */
 const FEED_URLS = [
-  "https://raw.githubusercontent.com/uwuyou/orbit-arc-feed/main/data/rocket_feed.json",
+  // GitHub Actions 每小时刷新；带上小时戳，避开 raw CDN 的 5 分钟缓存
+  `https://raw.githubusercontent.com/uwuyou/orbit-arc-feed/main/data/rocket_feed.json?h=${Math.floor(Date.now() / 3600000)}`,
   "./data/rocket_feed.json",
 ];
 const FEED_CACHE_KEY = "rocket.feed.v5";
