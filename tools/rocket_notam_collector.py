@@ -52,7 +52,19 @@ FAA_FREEFORM_TERMS = ["AEROSPACE", "AER0SPACE", "DNG ZONE"]
 FAA_FIRS = sorted(f for f in FOCUSED_FIRS if f.startswith("K") or f in ("PHZH", "PAZA", "PAAQ"))
 DAIP_QUERY = "https://www.daip.jcs.mil/daip/mobile/query"
 DAIP_INDEX = "https://www.daip.jcs.mil/daip/mobile/index"
-DAIP_FIRS = sorted(f for f in FOCUSED_FIRS if f not in FAA_FIRS)
+# 欧洲/中东/非洲/南美/大洋洲的主要 FIR：FAA 的全球库和 notac 在数据中心
+# 出口都拿不到时，ICAO DAIP 是唯一可达的官方源，靠它把覆盖铺到全球。
+GLOBAL_FIRS = {
+    "EGTT", "EGPX", "LFFF", "LFBB", "LFEE", "EDGG", "EDWW", "EDMM", "EKDK", "ENOR",
+    "ENOB", "ESNE", "EETT", "EFIN", "EYVL", "EPWW", "LKAA", "LHCC", "LOAA", "LIPP",
+    "LIMM", "LSAS", "LOVV", "LDZO", "LJLA", "LBSR", "LTAA", "LGGG", "LMMM", "LMML",
+    "LCCC", "OIIX", "OIII", "OAKX", "OPKR", "OEJD", "OERK", "OMAE", "OTDF", "HECC",
+    "HSSS", "FAJS", "FACT", "FAGG", "FQBE", "FLLS", "HKNA", "HTDA", "DNKK", "DGAA",
+    "GOOO", "GMMM", "DTTA", "SBBS", "SBRE", "SBAZ", "SCEL", "SPIM", "SKED", "SEQU",
+    "SVMD", "SUEO", "SGAS", "SLVR", "SLLP", "SOOO", "SOCA", "YBBB", "YMMM", "NZZC",
+    "NFFF", "AYPM", "AGGG",
+}
+DAIP_FIRS = sorted((FOCUSED_FIRS - set(FAA_FIRS)) | GLOBAL_FIRS)
 
 LL2 = "https://ll.thespacedevs.com/2.3.0/launches/upcoming/"
 COUNTRIES = "https://www.notammap.org/notamdata/countries.json"
