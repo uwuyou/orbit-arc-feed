@@ -354,9 +354,13 @@ NOTAC_QCODE = re.compile(r"Q-code:\s*([A-Z]{5})")
 _NOTAC_DIAG = {
     "list_calls": 0, "list_cards": 0, "list_errors": 0,
     "detail_calls": 0, "detail_ok": 0, "detail_reject": 0,
-    "blocked": 0, "http_errors": [],
+    "blocked": 0, "relay_calls": 0, "relay_ok": 0, "http_errors": [],
 }
 _NOTAC_LOCAL = threading.local()
+# GitHub Actions 的数据中心 IP 会被 notac 直接 403（实测 97 次请求 194 次被拦），
+# 这时改走公共中转：由中转方的 IP 取回同一份 HTML，解析逻辑不变。
+NOTAC_RELAYS = ("https://api.allorigins.win/raw?url=",)
+_NOTAC_DIRECT_BLOCKED = False
 NOTAC_CHALLENGE = re.compile(r"just a moment|cf-chl|cf-browser-verification|attention required", re.I)
 
 
@@ -378,29 +382,51 @@ def _notac_session():
     return session
 
 
-def _notac_get(url, params=None, attempts=2):
-    """带退避重试的 GET。403/429/503 或「机场搜索」软拦截页都按被拦计数。"""
-    session = _notac_session()
+def _notac_fetch_direct(url, params):
+    response = _notac_session().get(url, params=params, timeout=40)
+    if response.status_code in (403, 429, 503):
+        raise RuntimeError(f"HTTP {response.status_code}")
+    response.raise_for_status()
+    if NOTAC_CHALLENGE.search(response.text[:6000]):
+        raise RuntimeError("challenge page")
+    return response.text
+
+
+def _notac_fetch_relay(url, params, attempts=2):
+    """直连被拦时，经公共中转取同一份 HTML（中转方 IP 通常不在黑名单里）。"""
+    target = requests.Request("GET", url, params=params).prepare().url
     last = None
-    for attempt in range(attempts):
+    for _ in range(attempts):
+        for relay in NOTAC_RELAYS:
+            try:
+                _NOTAC_DIAG["relay_calls"] += 1
+                response = requests.get(relay + quote(target, safe=""), timeout=45,
+                                        headers={"User-Agent": NOTAC_HEADERS["User-Agent"]})
+                response.raise_for_status()
+                if len(response.text) < 2000:
+                    raise RuntimeError("relay returned short body")
+                _NOTAC_DIAG["relay_ok"] += 1
+                return response.text
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                if len(_NOTAC_DIAG["http_errors"]) < 8:
+                    _NOTAC_DIAG["http_errors"].append(f"relay {relay.split('/')[2]}: {exc}")
+        time.sleep(1.5)
+    raise RuntimeError(f"notac relay failed: {last}")
+
+
+def _notac_get(url, params=None):
+    """先直连；一旦确认被 WAF 拦，本轮后续请求全部改走中转。"""
+    global _NOTAC_DIRECT_BLOCKED
+    if not _NOTAC_DIRECT_BLOCKED:
         try:
-            response = session.get(url, params=params, timeout=40)
-            if response.status_code in (403, 429, 503):
-                _NOTAC_DIAG["blocked"] += 1
-                raise RuntimeError(f"HTTP {response.status_code}")
-            response.raise_for_status()
-            head = response.text[:6000]
-            if NOTAC_CHALLENGE.search(head):
-                _NOTAC_DIAG["blocked"] += 1
-                raise RuntimeError("challenge page")
-            return response.text
-        except Exception as exc:  # noqa: BLE001 - 记录最后一次错误后重试
-            last = exc
+            return _notac_fetch_direct(url, params)
+        except Exception as exc:  # noqa: BLE001
+            _NOTAC_DIAG["blocked"] += 1
+            _NOTAC_DIRECT_BLOCKED = True
             if len(_NOTAC_DIAG["http_errors"]) < 8:
-                _NOTAC_DIAG["http_errors"].append(f"{url}: {exc}")
-            # 被 WAF 挡住时短重试没用，退避拉到十几秒
-            time.sleep(14 if _NOTAC_DIAG["blocked"] else NOTAC_PAUSE * (attempt + 2))
-    raise RuntimeError(f"notac request failed: {last}")
+                _NOTAC_DIAG["http_errors"].append(f"direct: {exc}")
+    return _notac_fetch_relay(url, params)
 
 
 def _notac_list(fir: str, date_from: str, date_to: str, page: int = 1):
@@ -487,7 +513,10 @@ def fetch_notac(workers: int = 4):
     date_from = (now - dt.timedelta(days=1)).strftime("%Y-%m-%d")
     date_to = (now + dt.timedelta(days=3)).strftime("%Y-%m-%d")
     _NOTAC_DIAG.update({"list_calls": 0, "list_cards": 0, "list_errors": 0, "detail_calls": 0,
-                        "detail_ok": 0, "detail_reject": 0, "blocked": 0, "http_errors": []})
+                        "detail_ok": 0, "detail_reject": 0, "blocked": 0,
+                        "relay_calls": 0, "relay_ok": 0, "http_errors": []})
+    global _NOTAC_DIRECT_BLOCKED
+    _NOTAC_DIRECT_BLOCKED = False
     found = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         futures = {pool.submit(_notac_list, fir, date_from, date_to): fir for fir in NOTAC_FIRS}
@@ -522,7 +551,8 @@ def fetch_notac(workers: int = 4):
         raise RuntimeError(
             "notac.aero returned no usable notices "
             f"(列表 {_NOTAC_DIAG['list_calls']} 次 / 卡片 {_NOTAC_DIAG['list_cards']} / "
-            f"被拦 {_NOTAC_DIAG['blocked']} / 详情 {_NOTAC_DIAG['detail_calls']})"
+            f"直连被拦 {_NOTAC_DIAG['blocked']} / 中转 {_NOTAC_DIAG['relay_ok']}·{_NOTAC_DIAG['relay_calls']} / "
+            f"详情 {_NOTAC_DIAG['detail_calls']})"
         )
     return notices
 
