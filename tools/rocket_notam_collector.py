@@ -361,6 +361,19 @@ _NOTAC_LOCAL = threading.local()
 # 这时改走公共中转：由中转方的 IP 取回同一份 HTML，解析逻辑不变。
 NOTAC_RELAYS = ("https://api.allorigins.win/raw?url=",)
 _NOTAC_DIRECT_BLOCKED = False
+# allorigins 的公共限流大约每分钟 20 余次，中转请求统一排队，别把额度打空
+NOTAC_RELAY_INTERVAL = 2.4
+_NOTAC_RELAY_LOCK = threading.Lock()
+_notac_relay_at = 0.0
+
+
+def _notac_relay_slot():
+    global _notac_relay_at
+    with _NOTAC_RELAY_LOCK:
+        wait = NOTAC_RELAY_INTERVAL - (time.time() - _notac_relay_at)
+        if wait > 0:
+            time.sleep(wait)
+        _notac_relay_at = time.time()
 NOTAC_CHALLENGE = re.compile(r"just a moment|cf-chl|cf-browser-verification|attention required", re.I)
 
 
@@ -400,6 +413,7 @@ def _notac_fetch_relay(url, params, attempts=2):
         for relay in NOTAC_RELAYS:
             try:
                 _NOTAC_DIAG["relay_calls"] += 1
+                _notac_relay_slot()
                 response = requests.get(relay + quote(target, safe=""), timeout=45,
                                         headers={"User-Agent": NOTAC_HEADERS["User-Agent"]})
                 response.raise_for_status()
@@ -411,7 +425,9 @@ def _notac_fetch_relay(url, params, attempts=2):
                 last = exc
                 if len(_NOTAC_DIAG["http_errors"]) < 8:
                     _NOTAC_DIAG["http_errors"].append(f"relay {relay.split('/')[2]}: {exc}")
-        time.sleep(1.5)
+                if "429" in str(exc):
+                    time.sleep(6)
+        time.sleep(2)
     raise RuntimeError(f"notac relay failed: {last}")
 
 
