@@ -527,7 +527,7 @@ def fetch_notac(workers: int = 4):
     发射危险区只在起飞前十几小时发布，窗口取昨天 → 后天，抓完由前端按有效期过滤。"""
     now = dt.datetime.now(UTC)
     date_from = (now - dt.timedelta(days=1)).strftime("%Y-%m-%d")
-    date_to = (now + dt.timedelta(days=7)).strftime("%Y-%m-%d")
+    date_to = (now + dt.timedelta(days=3)).strftime("%Y-%m-%d")
     _NOTAC_DIAG.update({"list_calls": 0, "list_cards": 0, "list_errors": 0, "detail_calls": 0,
                         "detail_ok": 0, "detail_reject": 0, "blocked": 0,
                         "relay_calls": 0, "relay_ok": 0, "http_errors": []})
@@ -1220,6 +1220,16 @@ def run(output: Path, workers: int):
             }
             if name == "notac":
                 status[name]["diagnostics"] = notac_diagnostics()
+    # NOTAC 的列表窗口只有几天，但通告本身往往提前一周就发：把上一轮里仍然有效、
+    # 本轮没再抓到的通告带过来，避免「窗口外的发次通告」从 feed 里掉出去
+    fresh_ids = {row.get("notice_id") for row in notices if row.get("source") == "NOTAC"}
+    horizon = dt.datetime.now(UTC) - dt.timedelta(hours=6)
+    for row in previous_notices:
+        if row.get("source") != "NOTAC" or row.get("notice_id") in fresh_ids:
+            continue
+        end = parse_dt(row.get("end"))
+        if end and end > horizon:
+            notices.append(row)
     notices = dedupe(notices)
     launches, notices = match_notices(launches, notices)
     if successful_sources == 0:
