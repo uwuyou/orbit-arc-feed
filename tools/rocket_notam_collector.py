@@ -361,10 +361,11 @@ _NOTAC_LOCAL = threading.local()
 # GitHub Actions 的数据中心 IP 会被 notac 直接 403（实测 97 次请求 194 次被拦），
 # 这时改走公共中转：由中转方的 IP 取回同一份 HTML，解析逻辑不变。
 NOTAC_RELAYS = (
-    "https://api.allorigins.win/raw?url=",
-    "https://api.codetabs.com/v1/proxy?quest=",
-    "https://api.cors.lol/?url=",
-    "https://corsproxy.io/?url=",
+    ("https://api.allorigins.win/raw?url=", True, {}),
+    ("https://api.codetabs.com/v1/proxy?quest=", True, {}),
+    ("https://api.cors.lol/?url=", True, {}),
+    ("https://corsproxy.io/?url=", True, {}),
+    ("https://r.jina.ai/", False, {"X-Return-Format": "html"}),
 )
 _NOTAC_DIRECT_BLOCKED = False
 # allorigins 的公共限流大约每分钟 20 余次，中转请求统一排队，别把额度打空
@@ -418,17 +419,20 @@ def _notac_fetch_relay(url, params, attempts=2):
     for _ in range(attempts):
         order = list(NOTAC_RELAYS)
         random.shuffle(order)  # 打散顺序，避免总是先撞上同一个已被限流的中转
-        for relay in order:
+        for relay, encode, extra in order:
             try:
                 _NOTAC_DIAG["relay_calls"] += 1
                 _notac_relay_slot()
-                response = requests.get(relay + quote(target, safe=""), timeout=45,
-                                        headers={"User-Agent": NOTAC_HEADERS["User-Agent"]})
+                endpoint = relay + (quote(target, safe="") if encode else target)
+                response = requests.get(endpoint, timeout=45,
+                                        headers={"User-Agent": NOTAC_HEADERS["User-Agent"], **extra})
                 response.raise_for_status()
-                if len(response.text) < 2000:
-                    raise RuntimeError("relay returned short body")
+                text = response.text
+                # 只认真正的 notac 页面，避免中转返回的错误页/改写后的内容混进来
+                if len(text) < 2000 or ("notac" not in text and "<article" not in text and "map-data" not in text):
+                    raise RuntimeError("relay returned unusable body")
                 _NOTAC_DIAG["relay_ok"] += 1
-                return response.text
+                return text
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 if len(_NOTAC_DIAG["http_errors"]) < 8:
