@@ -361,8 +361,6 @@ _NOTAC_LOCAL = threading.local()
 # GitHub Actions 的数据中心 IP 会被 notac 直接 403（实测 97 次请求 194 次被拦），
 # 这时改走公共中转：由中转方的 IP 取回同一份 HTML，解析逻辑不变。
 NOTAC_RELAYS = (
-    # 自建 Cloudflare Worker 反代：出口在 Cloudflare，不在任何 WAF 的机房黑名单里
-    ("https://notacproxy.1758792855.workers.dev/?url=", True, {}),
     ("https://api.allorigins.win/raw?url=", True, {}),
     ("https://api.codetabs.com/v1/proxy?quest=", True, {}),
     ("https://api.cors.lol/?url=", True, {}),
@@ -371,7 +369,7 @@ NOTAC_RELAYS = (
 )
 _NOTAC_DIRECT_BLOCKED = False
 # 自建反代不限速，公共中转要排队：这里按「最快的一家」留 1.2 s 间隔
-NOTAC_RELAY_INTERVAL = 1.2
+NOTAC_RELAY_INTERVAL = 2.0
 _NOTAC_RELAY_LOCK = threading.Lock()
 _notac_relay_at = 0.0
 
