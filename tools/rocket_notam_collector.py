@@ -16,6 +16,7 @@ import html
 import json
 import math
 import os
+import random
 import re
 import tempfile
 import threading
@@ -359,7 +360,12 @@ _NOTAC_DIAG = {
 _NOTAC_LOCAL = threading.local()
 # GitHub Actions 的数据中心 IP 会被 notac 直接 403（实测 97 次请求 194 次被拦），
 # 这时改走公共中转：由中转方的 IP 取回同一份 HTML，解析逻辑不变。
-NOTAC_RELAYS = ("https://api.allorigins.win/raw?url=",)
+NOTAC_RELAYS = (
+    "https://api.allorigins.win/raw?url=",
+    "https://api.codetabs.com/v1/proxy?quest=",
+    "https://api.cors.lol/?url=",
+    "https://corsproxy.io/?url=",
+)
 _NOTAC_DIRECT_BLOCKED = False
 # allorigins 的公共限流大约每分钟 20 余次，中转请求统一排队，别把额度打空
 NOTAC_RELAY_INTERVAL = 2.4
@@ -410,7 +416,9 @@ def _notac_fetch_relay(url, params, attempts=2):
     target = requests.Request("GET", url, params=params).prepare().url
     last = None
     for _ in range(attempts):
-        for relay in NOTAC_RELAYS:
+        order = list(NOTAC_RELAYS)
+        random.shuffle(order)  # 打散顺序，避免总是先撞上同一个已被限流的中转
+        for relay in order:
             try:
                 _NOTAC_DIAG["relay_calls"] += 1
                 _notac_relay_slot()
@@ -427,6 +435,8 @@ def _notac_fetch_relay(url, params, attempts=2):
                     _NOTAC_DIAG["http_errors"].append(f"relay {relay.split('/')[2]}: {exc}")
                 if "429" in str(exc):
                     time.sleep(6)
+                else:
+                    time.sleep(3)  # 中转方 5xx 多半是短暂过载，隔一会儿换下一家再试
         time.sleep(2)
     raise RuntimeError(f"notac relay failed: {last}")
 
