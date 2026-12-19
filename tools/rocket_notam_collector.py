@@ -521,7 +521,7 @@ def _notac_detail(row):
     }
 
 
-def fetch_notac(workers: int = 4):
+def fetch_notac(workers: int = 4, known: dict = None):
     """notac.aero：按「发射场 + 落区所在 FIR」抓特殊使用空域通告，再逐条取 GeoJSON。
 
     发射危险区只在起飞前十几小时发布，窗口取昨天 → 后天，抓完由前端按有效期过滤。"""
@@ -557,7 +557,14 @@ def fetch_notac(workers: int = 4):
         found = re.search(r"(\d+)", row.get("notice_id") or "")
         return -(int(found.group(1)) if found else 0)
 
-    rows = sorted(found.values(), key=_freshness)[:NOTAC_MAX_DETAILS]
+    # 上一轮已经拿到几何的通告不再重复取详情：中转每次要排队 2.4 s，省下的都是整轮时间
+    known = known or {}
+
+    def _reusable(row):
+        old = known.get(row.get("notice_id"))
+        return bool(old and old.get("rings"))
+
+    rows = [row for row in sorted(found.values(), key=_freshness) if not _reusable(row)][:NOTAC_MAX_DETAILS]
     notices = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_notac_detail, row) for row in rows]
@@ -1195,7 +1202,8 @@ def run(output: Path, workers: int):
             "updated_at": old.get("updated_at") or previous.get("generated_at"),
             "retained_count": len(launches),
         }
-    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", fetch_notac), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
+    known_notac = {row.get("notice_id"): row for row in previous_notices if row.get("source") == "NOTAC"}
+    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", lambda: fetch_notac(known=known_notac)), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
         try:
             value = fetcher()
             failures = []
