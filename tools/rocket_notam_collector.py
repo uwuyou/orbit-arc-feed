@@ -344,7 +344,7 @@ NOTAC_FIRS = [
     "UUWV", "ULAA", "UAAA", "UATT", "OIIX", "OOMM", "OEJD", "HECC", "FAJS", "FACT", "DNKK",
 ]
 NOTAC_MAX_PAGES = 2
-NOTAC_MAX_DETAILS = 260
+NOTAC_MAX_DETAILS = 300
 NOTAC_PAUSE = 0.8
 NOTAC_DETAIL_PAUSE = 0.5
 NOTAC_ROW = re.compile(r'<a class="ncard__id" href="/notams/([0-9a-f-]{36})/">([^<]+)</a>')
@@ -527,7 +527,7 @@ def fetch_notac(workers: int = 4):
     发射危险区只在起飞前十几小时发布，窗口取昨天 → 后天，抓完由前端按有效期过滤。"""
     now = dt.datetime.now(UTC)
     date_from = (now - dt.timedelta(days=1)).strftime("%Y-%m-%d")
-    date_to = (now + dt.timedelta(days=3)).strftime("%Y-%m-%d")
+    date_to = (now + dt.timedelta(days=7)).strftime("%Y-%m-%d")
     _NOTAC_DIAG.update({"list_calls": 0, "list_cards": 0, "list_errors": 0, "detail_calls": 0,
                         "detail_ok": 0, "detail_reject": 0, "blocked": 0,
                         "relay_calls": 0, "relay_ok": 0, "http_errors": []})
@@ -552,7 +552,12 @@ def fetch_notac(workers: int = 4):
             for row in rows:
                 row["fir"] = fir
                 found.setdefault(row["uuid"], row)
-    rows = list(found.values())[:NOTAC_MAX_DETAILS]
+    # 通告号里的数字越大越新，优先把这些拿详情，截断时不会漏掉刚发布的落区通告
+    def _freshness(row):
+        found = re.search(r"(\d+)", row.get("notice_id") or "")
+        return -(int(found.group(1)) if found else 0)
+
+    rows = sorted(found.values(), key=_freshness)[:NOTAC_MAX_DETAILS]
     notices = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_notac_detail, row) for row in rows]
