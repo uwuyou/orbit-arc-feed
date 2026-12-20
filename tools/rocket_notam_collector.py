@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import csv
 import datetime as dt
 import hashlib
 import html
+import io
 import json
 import math
 import os
@@ -968,10 +970,157 @@ def normalise_daip_item(item, fir):
     }
 
 
+# ------------------------------------------------------ 公开参考站数据源
+# 这两个站点自己抓取全球航警、只保留与发射相关的条目，数据放在普通静态文件里，
+# 不会被 notac 那套 ASN / TLS 指纹拦截，GitHub Actions 的机房 IP 也能直接取。
+PUBLIC_JOEY = "https://joey0609.github.io/notams/data_dict.json"
+PUBLIC_RW_NOTAM = "https://rocket.rainywhisper.com/notams.csv"
+PUBLIC_RW_MSI = "https://rocket.rainywhisper.com/msi.csv"
+PUBLIC_HEADERS = {"User-Agent": HEADERS["User-Agent"], "Accept": "application/json,text/csv,*/*"}
+MONTH_INDEX = {name: index for index, name in enumerate(
+    ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"), start=1)}
+JOEY_SECTIONS = (
+    ("FOCUSED_NOTAM_DATA", "NOTAM"),
+    ("NOTAM_DATA", "NOTAM"),
+    ("MSI_DATA", "MSI"),
+    ("USCG_NOTMAR_DATA", "NOTMAR"),
+)
+TIME_WINDOW = re.compile(
+    r"(\d{1,2})\s+([A-Z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})\s+UNTIL\s+"
+    r"(\d{1,2})\s+([A-Z]{3})\s+(\d{2}):(\d{2})\s+(\d{4})"
+)
+
+
+def _utc_iso(day, month, hour, minute, year):
+    try:
+        value = dt.datetime(int(year), MONTH_INDEX[month], int(day), int(hour), int(minute), tzinfo=UTC)
+    except (KeyError, ValueError):
+        return None
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def joey_window(text):
+    """参考站的 TIME 字段常是多段（每天固定时段），取最早开始与最晚结束。"""
+    starts, ends = [], []
+    for found in TIME_WINDOW.finditer(str(text or "")):
+        begin = _utc_iso(found.group(1), found.group(2), found.group(3), found.group(4), found.group(5))
+        finish = _utc_iso(found.group(6), found.group(7), found.group(8), found.group(9), found.group(10))
+        if begin:
+            starts.append(begin)
+        if finish:
+            ends.append(finish)
+    return (min(starts) if starts else None, max(ends) if ends else None)
+
+
+def joey_rings(geometry):
+    """PATH|M=N394700E1012900|L=…|Z → [[[纬度, 经度], …]]（与 feed 的顶点顺序一致）。"""
+    ring = []
+    for part in str(geometry or "").split("|"):
+        if not part.startswith(("M=", "L=")):
+            continue
+        point = parse_coord_token(part[2:])
+        if point:
+            ring.append([round(point[1], 5), round(point[0], 5)])
+    return [ring] if len(ring) >= 3 else []
+
+
+def fetch_joey_notices():
+    payload = request_json(PUBLIC_JOEY, timeout=45)
+    notices = []
+    for section, kind in JOEY_SECTIONS:
+        block = payload.get(section) or {}
+        for index in range(int(block.get("NUM") or 0)):
+            rings = joey_rings(block["GEOMETRY"][index])
+            if not rings:
+                continue  # 没有几何的通告画不出来，前端也用不上
+            raw = str(block["RAWMESSAGE"][index] or "").strip()
+            code = str(block["CODE"][index] or "").strip()
+            found = re.search(r"Q\)\s*[A-Z]{4}/([A-Z]{5})", raw)
+            start, end = joey_window(block["TIME"][index])
+            notices.append({
+                "id": f"joey:{section}:{code}",
+                "notice_id": code,
+                "kind": kind,
+                "source": "Joey",
+                "country": "",
+                "fir": str(block["FIR"][index] or ""),
+                "qcode": found.group(1) if found else "",
+                "start": start,
+                "end": end,
+                "lat": None, "lon": None, "radius_nm": None,
+                "rings": rings,
+                "raw": raw,
+            })
+    if not notices:
+        raise RuntimeError("joey.notams 未返回带几何的航警")
+    return notices
+
+
+def fetch_rainywhisper(url: str, kind: str):
+    response = requests.get(url, headers=PUBLIC_HEADERS, timeout=45)
+    response.raise_for_status()
+    notices = []
+    for row in csv.DictReader(io.StringIO(response.text)):
+        code = str(row.get("notam_id") or "").strip()
+        if not code:
+            continue
+        qcode = str(row.get("qcode") or "").strip().upper()
+        # 触发通告（QRTTT）与本地交通规定（QF*）永远不可能是落区
+        if qcode.startswith("QF") or qcode == "QRTTT":
+            continue
+        try:
+            shape = json.loads(row.get("polygon") or "[]")
+        except (TypeError, ValueError):
+            shape = []
+        # polygon 有两种写法：单环 [[lat, lon], …] 与多环 [[[lat, lon], …], …]
+        if shape and not isinstance(shape[0][0], (list, tuple)):
+            shape = [shape]
+        rings = []
+        for ring in shape:
+            points = [[round(float(point[0]), 5), round(float(point[1]), 5)]
+                      for point in ring if isinstance(point, (list, tuple)) and len(point) >= 2]
+            if len(points) >= 3:
+                rings.append(points)
+        lat = lon = radius = None
+        if not rings:
+            try:
+                lat, lon = float(row.get("lat")), float(row.get("lon"))
+                radius = float(row.get("radius_nm") or 0) or None
+            except (TypeError, ValueError):
+                lat = lon = radius = None
+        if not rings and not (lat is not None and lon is not None and radius):
+            continue
+        start = str(row.get("from_utc") or "").strip() or None
+        end = str(row.get("to_utc") or "").strip() or None
+        if start and not end:
+            # 长期通告没有结束时间：开始超过 30 天就不再保留，免得永远挂在地图上
+            begin = parse_iso(start)
+            if begin and begin < dt.datetime.now(UTC) - dt.timedelta(days=30):
+                continue
+        notices.append({
+            "id": f"rw:{kind}:{code}",
+            "notice_id": code,
+            "kind": kind,
+            "source": "RainyWhisper",
+            "country": str(row.get("country") or ""),
+            "fir": str(row.get("fir") or ""),
+            "qcode": qcode,
+            "start": start,
+            "end": end,
+            "lat": lat, "lon": lon, "radius_nm": radius,
+            "rings": rings,
+            "raw": str(row.get("raw") or "").strip(),
+        })
+    if not notices:
+        raise RuntimeError(f"rainywhisper {kind} 未返回可用航警")
+    return notices
+
+
 def dedupe(rows):
     """同一条 NOTAM 可能被多个源收录（几何细节不同），按编号 + FIR 去重，
     官方源优先：ICAO DAIP > notac > FAA > notammap。"""
-    priority = {"ICAO DAIP": 0, "NOTAC": 1, "FAA notamSearch": 2, "FAA TFR": 3}
+    priority = {"ICAO DAIP": 0, "NOTAC": 1, "FAA notamSearch": 2, "FAA TFR": 3,
+                "Joey": 4, "RainyWhisper": 5}
     result, seen = [], set()
     for row in sorted(rows, key=lambda item: priority.get(item.get("source"), 9)):
         key = (
@@ -1328,7 +1477,7 @@ def write_archives(payload):
         write_json_atomic(path, {"schema": 1, "updated_at": stamp, "count": len(items), "items": items})
 
 
-def run(output: Path, workers: int, notac_api: bool = False):
+def run(output: Path):
     collected_at = now_iso()
     previous = {}
     if output.exists():
@@ -1339,12 +1488,9 @@ def run(output: Path, workers: int, notac_api: bool = False):
     previous_status = previous.get("status") or {}
     previous_notices = previous.get("notices") or []
     source_names = {
-        "notammap": {"notammap.org"},
-        "faa_tfr": {"FAA TFR"},
-        "msi": {"NGA/SeaLagom"},
-        "notac": {"NOTAC"},
-        "faa_api": {"FAA notamSearch"},
-        "daip": {"ICAO DAIP"},
+        "joey": {"Joey"},
+        "rainywhisper_notam": {"RainyWhisper"},
+        "rainywhisper_msi": {"RainyWhisper"},
     }
     status, notices = {}, []
     successful_sources = 0
@@ -1360,28 +1506,19 @@ def run(output: Path, workers: int, notac_api: bool = False):
             "updated_at": old.get("updated_at") or previous.get("generated_at"),
             "retained_count": len(launches),
         }
-    known_notac = {row.get("notice_id"): row for row in previous_notices if row.get("source") == "NOTAC"}
-    # 每天一次的 API 补齐直接查官方接口；其余轮次走网页抓取（不耗 credit）
-    notac_fetcher = (
-        (lambda: fetch_notac_api(NOTAC_API_FIRS)) if notac_api
-        else (lambda: fetch_notac_preferred(known=known_notac))
+    # 航警来自两个公开参考站：joey0609 的 GitHub Pages 快照，以及
+    # rocket.rainywhisper.com 的 notams.csv / msi.csv（都只收发射相关条目）
+    sources = (
+        ("joey", fetch_joey_notices),
+        ("rainywhisper_notam", lambda: fetch_rainywhisper(PUBLIC_RW_NOTAM, "NOTAM")),
+        ("rainywhisper_msi", lambda: fetch_rainywhisper(PUBLIC_RW_MSI, "MSI")),
     )
-    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", notac_fetcher), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
+    for name, fetcher in sources:
         try:
             value = fetcher()
-            failures = []
-            if name == "notammap":
-                value, failures = value
             notices.extend(value)
             successful_sources += 1
-            status[name] = {
-                "ok": True, "count": len(value), "updated_at": collected_at,
-                "partial_failures": failures[:20],
-            }
-            if name == "notac":
-                status[name]["diagnostics"] = notac_diagnostics()
-                if notac_api and value:
-                    write_notac_api_cache(value)
+            status[name] = {"ok": True, "count": len(value), "updated_at": collected_at}
         except Exception as exc:
             retained = [row for row in previous_notices if row.get("source") in source_names[name]]
             notices.extend(retained)
@@ -1391,31 +1528,6 @@ def run(output: Path, workers: int, notac_api: bool = False):
                 "updated_at": old.get("updated_at") or previous.get("generated_at"),
                 "retained_count": len(retained),
             }
-            if name == "notac":
-                status[name]["diagnostics"] = notac_diagnostics()
-    # 每天一次官方接口抓到的通告缓存在这里，逐小时抓取时合并进来（未过期才用）
-    cached = load_notac_api_cache()
-    if cached:
-        have = {row.get("notice_id") for row in notices if row.get("source") == "NOTAC"}
-        alive = dt.datetime.now(UTC) - dt.timedelta(hours=2)
-        for row in cached:
-            if row.get("notice_id") in have:
-                continue
-            end = parse_dt(row.get("end"))
-            if end and end < alive:
-                continue
-            have.add(row.get("notice_id"))
-            notices.append(row)
-    # NOTAC 的列表窗口只有几天，但通告本身往往提前一周就发：把上一轮里仍然有效、
-    # 本轮没再抓到的通告带过来，避免「窗口外的发次通告」从 feed 里掉出去
-    fresh_ids = {row.get("notice_id") for row in notices if row.get("source") == "NOTAC"}
-    horizon = dt.datetime.now(UTC) - dt.timedelta(hours=6)
-    for row in previous_notices:
-        if row.get("source") != "NOTAC" or row.get("notice_id") in fresh_ids:
-            continue
-        end = parse_dt(row.get("end"))
-        if end and end > horizon:
-            notices.append(row)
     notices = dedupe(notices)
     launches, notices = match_notices(launches, notices)
     if successful_sources == 0:
@@ -1437,8 +1549,6 @@ def run(output: Path, workers: int, notac_api: bool = False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=OUTPUT)
-    parser.add_argument("--workers", type=int, default=10)
-    parser.add_argument("--notac-api", action="store_true", help="走 notac 官方接口（每天一次，消耗 credit）")
     args = parser.parse_args()
-    run(args.output, max(1, min(args.workers, 16)), notac_api=args.notac_api)
+    run(args.output)
 

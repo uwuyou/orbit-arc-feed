@@ -4,14 +4,7 @@ on:
   schedule:
     # 每小时第 17 分抓一次；中国发射航警通常起飞前十几小时发布
     - cron: "17 * * * *"
-    # 每天 02:23 UTC 走一次官方接口补齐中国 FIR（credit 有额度，不能每小时跑）
-    - cron: "23 2 * * *"
   workflow_dispatch:
-    inputs:
-      notac_api:
-        description: "走 notac 官方接口（消耗 credit）"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -35,14 +28,7 @@ jobs:
         run: pip install --quiet requests
 
       - name: Collect NOTAMs
-        env:
-          NOTAC_TOKEN: ${{ secrets.NOTAC_TOKEN }}
-        run: |
-          if [ "${{ github.event.schedule }}" = "23 2 * * *" ] || [ "${{ inputs.notac_api }}" = "true" ]; then
-            python tools/rocket_notam_collector.py --notac-api
-          else
-            python tools/rocket_notam_collector.py
-          fi
+        run: python tools/rocket_notam_collector.py
 
       - name: Commit refreshed feed
         run: |
