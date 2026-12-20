@@ -1022,6 +1022,16 @@ HAZARD_TEXT = re.compile(
 )
 MATCH_WINDOW = dt.timedelta(hours=4)
 MATCH_LIMIT_PER_LAUNCH = 8
+# 发射航警的正文措辞：没有这些字样的 QRM*（军事演习/训练空域）一律不参与关联
+LAUNCH_TEXT = re.compile(
+    r"SPACE\s+OPS|ROCKET|AEROSPACE|SPACE\s*LAUNCH|LAUNCH(?:ING)?|DEBRIS|SPLASHDOWN|MISSILE|RE-?ENTRY",
+    re.I,
+)
+MILITARY_QCODE = re.compile(r"^QRM", re.I)
+EXERCISE_TEXT = re.compile(
+    r"HIGH-ALTITUDE\s+TRAINING|TRAINING\s+AND\s+TESTING|MILITARY\s+EXERCISE|EXERCISE\s+AREA",
+    re.I,
+)
 
 
 def launch_azimuth(launch):
@@ -1093,6 +1103,12 @@ def match_notices(launches, notices):
         if not start and not end:
             continue
         text = " ".join(str(notice.get(key) or "") for key in ("raw", "description", "notice_id", "country", "fir"))
+        # QRM* 是军事演习/训练空域；正文没有航天措辞时它们不可能是发射落区
+        # （典型误配：日本 FIR 的 999 NM 高空训练圆被凑给文昌任务，3343 km 外）
+        if MILITARY_QCODE.match(str(notice.get("qcode") or "")) and not LAUNCH_TEXT.search(text):
+            continue
+        if EXERCISE_TEXT.search(text) and not LAUNCH_TEXT.search(text):
+            continue
         span = (end - start) if (start and end) else None
         strong = bool(re.search(r"SPACE\s+OPS|ROCKET|AEROSPACE|DEBRIS|SPLASHDOWN|MISSILE", text, re.I))
         # 发射落区的有效期通常只有几小时到两三天；跨周的军事区/永久禁区不是落区
@@ -1169,7 +1185,9 @@ def match_notices(launches, notices):
         corridor = anchor[2]["bearing"]
         for score, reasons, row in base:
             distance = row["distance"]
-            if corridor is not None and row["bearing"] is not None and distance > 120:
+            # 锚点自己的方位就是走廊：再给它加「射向吻合」分属于自我确认，
+            # 会让一块远场训练圆单独越线，所以锚点不参与方位加分。
+            if corridor is not None and row is not anchor[2] and row["bearing"] is not None and distance > 120:
                 delta = abs((row["bearing"] - corridor + 180) % 360 - 180)
                 if delta <= 20:
                     score += 25; reasons.append(f"射向偏差 {delta:.0f}°")
