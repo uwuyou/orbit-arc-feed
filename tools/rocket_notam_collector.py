@@ -1215,8 +1215,24 @@ def match_notices(launches, notices):
 
 ARCHIVE = ROOT / "data" / "notam_archive.json"
 LAUNCH_ARCHIVE = ROOT / "data" / "launch_archive.json"
+# 官方接口按 credit 计费，每天只跑一次，结果缓存下来供每小时抓取复用
+NOTAC_API_CACHE = ROOT / "data" / "notac_api_cache.json"
 ARCHIVE_KEEP_DAYS = 180
 LAUNCH_KEEP_DAYS = 400
+
+
+def load_notac_api_cache():
+    try:
+        data = json.loads(NOTAC_API_CACHE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [row for row in data.get("items") or [] if isinstance(row, dict)]
+
+
+def write_notac_api_cache(items):
+    write_json_atomic(NOTAC_API_CACHE, {
+        "schema": 1, "updated_at": now_iso(), "count": len(items), "items": items,
+    })
 
 
 def load_archive(path, key):
@@ -1294,7 +1310,7 @@ def write_archives(payload):
         write_json_atomic(path, {"schema": 1, "updated_at": stamp, "count": len(items), "items": items})
 
 
-def run(output: Path, workers: int):
+def run(output: Path, workers: int, notac_api: bool = False):
     collected_at = now_iso()
     previous = {}
     if output.exists():
@@ -1327,7 +1343,12 @@ def run(output: Path, workers: int):
             "retained_count": len(launches),
         }
     known_notac = {row.get("notice_id"): row for row in previous_notices if row.get("source") == "NOTAC"}
-    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", lambda: fetch_notac_preferred(known=known_notac)), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
+    # 每天一次的 API 补齐直接查官方接口；其余轮次走网页抓取（不耗 credit）
+    notac_fetcher = (
+        (lambda: fetch_notac_api(NOTAC_API_FIRS)) if notac_api
+        else (lambda: fetch_notac_preferred(known=known_notac))
+    )
+    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", notac_fetcher), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
         try:
             value = fetcher()
             failures = []
@@ -1341,6 +1362,8 @@ def run(output: Path, workers: int):
             }
             if name == "notac":
                 status[name]["diagnostics"] = notac_diagnostics()
+                if notac_api and value:
+                    write_notac_api_cache(value)
         except Exception as exc:
             retained = [row for row in previous_notices if row.get("source") in source_names[name]]
             notices.extend(retained)
@@ -1352,6 +1375,19 @@ def run(output: Path, workers: int):
             }
             if name == "notac":
                 status[name]["diagnostics"] = notac_diagnostics()
+    # 每天一次官方接口抓到的通告缓存在这里，逐小时抓取时合并进来（未过期才用）
+    cached = load_notac_api_cache()
+    if cached:
+        have = {row.get("notice_id") for row in notices if row.get("source") == "NOTAC"}
+        alive = dt.datetime.now(UTC) - dt.timedelta(hours=2)
+        for row in cached:
+            if row.get("notice_id") in have:
+                continue
+            end = parse_dt(row.get("end"))
+            if end and end < alive:
+                continue
+            have.add(row.get("notice_id"))
+            notices.append(row)
     # NOTAC 的列表窗口只有几天，但通告本身往往提前一周就发：把上一轮里仍然有效、
     # 本轮没再抓到的通告带过来，避免「窗口外的发次通告」从 feed 里掉出去
     fresh_ids = {row.get("notice_id") for row in notices if row.get("source") == "NOTAC"}
@@ -1384,6 +1420,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--workers", type=int, default=10)
+    parser.add_argument("--notac-api", action="store_true", help="走 notac 官方接口（每天一次，消耗 credit）")
     args = parser.parse_args()
-    run(args.output, max(1, min(args.workers, 16)))
+    run(args.output, max(1, min(args.workers, 16)), notac_api=args.notac_api)
 
