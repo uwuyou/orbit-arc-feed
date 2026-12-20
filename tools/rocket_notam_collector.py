@@ -348,6 +348,16 @@ NOTAC_MAX_PAGES = 2
 NOTAC_MAX_DETAILS = 300
 NOTAC_PAUSE = 0.8
 NOTAC_DETAIL_PAUSE = 0.5
+# 官方 REST 接口：不受网页那套 WAF 影响，token 走 GitHub Secrets 的 NOTAC_TOKEN。
+# 列表接口 NOTAM 每页固定 20 条，用返回的 next 逐页取；凭证缺失时自动退回网页抓取。
+NOTAC_API = "https://notac.aero/api/v1/notam/"
+NOTAC_API_PAUSE = 0.2
+NOTAC_API_MAX_PAGES = 6
+# 官方接口按 credit 计费（账户 1,000/月），只能查最相关的 FIR：中国 + 亚太落区
+NOTAC_API_FIRS = [
+    "ZBPE", "ZGZU", "ZHWH", "ZJSA", "ZLHW", "ZPKM", "ZSHA", "ZYSH", "ZXXX",
+    "RPHI", "RCAA", "RJJJ", "VHHK", "VVGL", "VVTS", "YMMM", "PGUM", "KZMA",
+]
 NOTAC_ROW = re.compile(r'<a class="ncard__id" href="/notams/([0-9a-f-]{36})/">([^<]+)</a>')
 NOTAC_QCODE = re.compile(r"Q-code:\s*([A-Z]{5})")
 
@@ -356,6 +366,7 @@ _NOTAC_DIAG = {
     "list_calls": 0, "list_cards": 0, "list_errors": 0,
     "detail_calls": 0, "detail_ok": 0, "detail_reject": 0,
     "blocked": 0, "relay_calls": 0, "relay_ok": 0, "http_errors": [],
+    "api_calls": 0,
 }
 _NOTAC_LOCAL = threading.local()
 # GitHub Actions 的数据中心 IP 会被 notac 直接 403（实测 97 次请求 194 次被拦），
@@ -597,6 +608,105 @@ def fetch_notac(workers: int = 4, known: dict = None):
             f"详情 {_NOTAC_DIAG['detail_calls']})"
         )
     return notices
+
+
+def _notac_api_headers():
+    token = os.environ.get("NOTAC_TOKEN", "").strip()
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+
+
+def _notac_api_get(url: str, headers: dict):
+    time.sleep(NOTAC_API_PAUSE)
+    _NOTAC_DIAG["api_calls"] += 1
+    resp = requests.get(url, headers=headers, timeout=45)
+    if resp.status_code in (401, 402, 403):
+        raise RuntimeError(f"notac API {resp.status_code}: {resp.text[:160]}")
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _notac_api_notice(item):
+    """把官方接口的一条 NOTAM 转成与网页抓取一致的结构。"""
+    qcode = (item.get("q_code") or "").upper()
+    if not qcode.startswith(("QR", "QW")):
+        return None
+    geo = item.get("geography") or {}
+    shape = geo.get("geojson") or {}
+    if shape.get("type") == "Polygon":
+        shape = {"type": "MultiPolygon", "coordinates": [shape.get("coordinates")]}
+    rings, center = [], None
+    if shape.get("type") == "MultiPolygon":
+        for polygon in shape.get("coordinates") or []:
+            for ring in polygon or []:
+                points = [
+                    [round(float(p[1]), 5), round(float(p[0]), 5)]
+                    for p in ring or [] if len(p) >= 2
+                ]
+                if len(points) >= 3:
+                    rings.append(points)
+    if not rings and geo.get("latitude") is not None and geo.get("radius_nm"):
+        center = {
+            "lat": float(geo["latitude"]), "lon": float(geo["longitude"]),
+            "radius_nm": float(geo["radius_nm"]),
+        }
+    if not rings and not center:
+        rings = coordinate_rings(item.get("text") or "")
+    if not rings and not center:
+        _NOTAC_DIAG["detail_reject"] += 1
+        return None
+    _NOTAC_DIAG["detail_ok"] += 1
+    return {
+        "id": f"notac:{item.get('id')}", "notice_id": item.get("number"),
+        "kind": "NOTAM", "source": "NOTAC", "country": item.get("country") or "",
+        "fir": item.get("affected_fir"), "qcode": qcode,
+        "start": item.get("effective_start"), "end": item.get("effective_end"),
+        "lat": None if rings else center["lat"],
+        "lon": None if rings else center["lon"],
+        "radius_nm": None if rings else center["radius_nm"],
+        "rings": rings, "raw": (item.get("text") or "").strip(),
+    }
+
+
+def fetch_notac_api(firs=None):
+    """走官方 REST 接口抓特殊使用空域通告：不受网页 WAF 拦截，逐 FIR 分页取全。"""
+    headers = _notac_api_headers()
+    if not headers:
+        raise RuntimeError("NOTAC_TOKEN 未配置")
+    now = dt.datetime.now(UTC)
+    date_from = (now - dt.timedelta(days=1)).strftime("%Y-%m-%d")
+    date_to = (now + dt.timedelta(days=7)).strftime("%Y-%m-%d")
+    notices, seen = [], set()
+    for fir in firs or NOTAC_FIRS:
+        url = f"{NOTAC_API}?location={fir}&from={date_from}&to={date_to}"
+        for _ in range(NOTAC_API_MAX_PAGES):
+            payload = _notac_api_get(url, headers)
+            for item in payload.get("results") or []:
+                _NOTAC_DIAG["list_cards"] += 1
+                notice = _notac_api_notice(item)
+                if notice and notice["id"] not in seen:
+                    seen.add(notice["id"])
+                    notices.append(notice)
+            url = payload.get("next")
+            if not url:
+                break
+    if not notices:
+        raise RuntimeError(
+            f"notac API returned no usable notices (调用 {_NOTAC_DIAG['api_calls']} 次 / "
+            f"卡片 {_NOTAC_DIAG['list_cards']})"
+        )
+    return notices
+
+
+def fetch_notac_preferred(known=None):
+    """有 token 先走官方接口；额度用尽/凭证失效时自动退回网页抓取。"""
+    if os.environ.get("NOTAC_TOKEN", "").strip():
+        try:
+            return fetch_notac_api(NOTAC_API_FIRS)
+        except Exception as exc:
+            _NOTAC_DIAG["http_errors"].append(f"api: {str(exc)[:140]}")
+    return fetch_notac(known=known)
 
 
 def parse_coord_token(token):
@@ -1217,7 +1327,7 @@ def run(output: Path, workers: int):
             "retained_count": len(launches),
         }
     known_notac = {row.get("notice_id"): row for row in previous_notices if row.get("source") == "NOTAC"}
-    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", lambda: fetch_notac(known=known_notac)), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
+    for name, fetcher in (("notammap", lambda: fetch_global_notams(workers)), ("faa_tfr", fetch_faa_tfrs), ("msi", fetch_msi), ("notac", lambda: fetch_notac_preferred(known=known_notac)), ("faa_api", fetch_faa_api), ("daip", fetch_daip)):
         try:
             value = fetcher()
             failures = []
